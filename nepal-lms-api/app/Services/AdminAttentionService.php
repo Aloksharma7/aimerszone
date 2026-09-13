@@ -38,11 +38,19 @@ class AdminAttentionService
         }
 
         // A finished class whose register was never finalized blocks attendance
-        // reporting and the student's progress figure.
+        // reporting and the student's progress figure — but only while its
+        // batch is still active. Archiving a batch deliberately leaves its
+        // sessions and attendance history untouched (nothing here is
+        // deleted), yet the teacher-facing attendance list already excludes
+        // archived batches entirely (it only looks at batches a teacher
+        // currently teaches), so a leftover unfinalized session there was
+        // not reachable from that list to ever finalize — it just nagged
+        // forever with no possible action.
         $attendance = ClassSession::query()
             ->where('ends_at', '<', now())
             ->whereNull('attendance_finalized_at')
             ->whereNotIn('status', ['cancelled'])
+            ->whereHas('batch')
             ->count();
 
         if ($attendance > 0) {
