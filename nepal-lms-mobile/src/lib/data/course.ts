@@ -1,91 +1,81 @@
-import { api } from "@/lib/api/client";
-import type { ApiResponse } from "@/lib/api/contracts";
-import {
-  mapAnnouncement,
-  mapCourseRecording,
-  mapCourseResource,
-  mapCourseTest,
-  mapEnrollmentDetail,
-  mapLiveSession,
-  mapSyllabusModule,
-} from "@/lib/data/adapters";
-import type {
-  ApiAnnouncement,
-  ApiClassSession,
-  ApiEnrollment,
-  ApiRecording,
-  ApiResourceFile,
-  ApiSyllabusModule,
-  ApiTest,
-} from "@/lib/data/api-dtos";
-import type {
-  CourseRecording,
-  CourseResource,
-  CourseTest,
-  DashboardAnnouncement,
-  EnrollmentDetail,
-  LiveSession,
-  SyllabusModule,
-} from "@/types/lms";
-
-export async function fetchCourseDetail(enrollmentId: string): Promise<EnrollmentDetail> {
-  const response = await api.get<ApiResponse<ApiEnrollment>>(`/api/v1/student/courses/${enrollmentId}`);
-  return mapEnrollmentDetail(response.data);
-}
-
-export async function fetchCourseClasses(enrollmentId: string): Promise<LiveSession[]> {
-  const response = await api.get<ApiResponse<ApiClassSession[]>>(`/api/v1/student/courses/${enrollmentId}/classes`);
-  return response.data.map(mapLiveSession);
-}
-
-export async function fetchCourseRecordings(enrollmentId: string): Promise<CourseRecording[]> {
-  const response = await api.get<ApiResponse<ApiRecording[]>>(`/api/v1/student/courses/${enrollmentId}/recordings`);
-  return response.data.map(mapCourseRecording);
-}
-
-export async function fetchCourseResources(enrollmentId: string): Promise<CourseResource[]> {
-  const response = await api.get<ApiResponse<ApiResourceFile[]>>(`/api/v1/student/courses/${enrollmentId}/resources`);
-  return response.data.map(mapCourseResource);
-}
-
-export async function fetchCourseSyllabus(enrollmentId: string): Promise<SyllabusModule[]> {
-  const response = await api.get<ApiResponse<ApiSyllabusModule[]>>(`/api/v1/student/courses/${enrollmentId}/syllabus`);
-  return response.data.map(mapSyllabusModule);
-}
-
-export async function fetchCourseTests(enrollmentId: string): Promise<CourseTest[]> {
-  const response = await api.get<ApiResponse<ApiTest[]>>(`/api/v1/student/courses/${enrollmentId}/tests`);
-  return response.data.map(mapCourseTest);
-}
-
-export async function fetchCourseAnnouncements(enrollmentId: string): Promise<DashboardAnnouncement[]> {
-  const response = await api.get<ApiResponse<ApiAnnouncement[]>>(`/api/v1/student/courses/${enrollmentId}/announcements`);
-  return response.data.map(mapAnnouncement);
-}
-
-export async function setLessonComplete(enrollmentId: string, lessonId: string, completed: boolean): Promise<{ syllabusPercent: number }> {
-  const response = await api.post<ApiResponse<{ lesson_id: string; completed: boolean; syllabus_percent: number }>>(
-    `/api/v1/student/courses/${enrollmentId}/lessons/${lessonId}/complete`,
-    { completed },
-  );
-  return { syllabusPercent: response.data.syllabus_percent };
-}
-
-export type MediaDestination = { url: string; expiresAt: string };
-
-/** Signed, short-lived — never cached client-side, fetched fresh each time the student actually taps download. */
-export async function downloadResource(resourceId: string): Promise<MediaDestination> {
-  const response = await api.post<ApiResponse<{ url: string; expires_at: string; filename: string; size_bytes: number | null }>>(
-    `/api/v1/student/resources/${resourceId}/download`,
-  );
-  return { url: response.data.url, expiresAt: response.data.expires_at };
-}
-
 /**
- * Records resume position server-side as a side effect, so it must only be
- * called when playback genuinely starts, never prefetched.
+ * `/student/courses/*` + class-join + announcement-read calls — the
+ * "Courses" API area (API-CONTRACT.md). One plain async function per
+ * endpoint, wrapping `apiFetch`; hooks in `src/hooks/use-courses.ts` wrap
+ * these in `useQuery`/`useMutation`.
  */
-export async function playRecording(recordingId: string): Promise<MediaDestination> {
-  const response = await api.post<ApiResponse<{ url: string; expires_at: string }>>(`/api/v1/student/recordings/${recordingId}/playback`);
-  return { url: response.data.url, expiresAt: response.data.expires_at };
+import { apiFetch } from '@/lib/api/client';
+
+import type {
+  ApiAnnouncementListResponse,
+  ApiAnnouncementReadResponse,
+  ApiClassJoinResponse,
+  ApiClassSessionListResponse,
+  ApiEnrollmentListResponse,
+  ApiEnrollmentResponse,
+  ApiLessonCompleteResponse,
+  ApiRecordingListResponse,
+  ApiRecordingPlaybackResponse,
+  ApiResourceDownloadResponse,
+  ApiResourceFileListResponse,
+  ApiSyllabusModuleListResponse,
+  ApiTestListResponse,
+} from './api-dtos';
+
+export function fetchEnrollments() {
+  return apiFetch<ApiEnrollmentListResponse>('/student/courses');
+}
+
+export function fetchEnrollment(enrollmentId: string) {
+  return apiFetch<ApiEnrollmentResponse>(`/student/courses/${enrollmentId}`);
+}
+
+export function fetchCourseClasses(enrollmentId: string) {
+  return apiFetch<ApiClassSessionListResponse>(`/student/courses/${enrollmentId}/classes`);
+}
+
+export function fetchCourseRecordings(enrollmentId: string) {
+  return apiFetch<ApiRecordingListResponse>(`/student/courses/${enrollmentId}/recordings`);
+}
+
+export function fetchCourseResources(enrollmentId: string) {
+  return apiFetch<ApiResourceFileListResponse>(`/student/courses/${enrollmentId}/resources`);
+}
+
+export function fetchCourseSyllabus(enrollmentId: string) {
+  return apiFetch<ApiSyllabusModuleListResponse>(`/student/courses/${enrollmentId}/syllabus`);
+}
+
+export function fetchCourseTests(enrollmentId: string) {
+  return apiFetch<ApiTestListResponse>(`/student/courses/${enrollmentId}/tests`);
+}
+
+export function fetchCourseAnnouncements(enrollmentId: string) {
+  return apiFetch<ApiAnnouncementListResponse>(`/student/courses/${enrollmentId}/announcements`);
+}
+
+/** Side-effecting — records provisional attendance. Only call at the moment the student actually taps Join, never prefetch. */
+export function joinClass(sessionId: string) {
+  return apiFetch<ApiClassJoinResponse>(`/student/classes/${sessionId}/join`, { method: 'POST' });
+}
+
+export function completeLesson(enrollmentId: string, lessonId: string, completed: boolean) {
+  return apiFetch<ApiLessonCompleteResponse>(`/student/courses/${enrollmentId}/lessons/${lessonId}/complete`, {
+    method: 'POST',
+    body: { completed },
+  });
+}
+
+/** Side-effecting (records/updates watch progress, high-water-mark) — call only when playback genuinely starts, never prefetch. */
+export function playRecording(recordingId: string) {
+  return apiFetch<ApiRecordingPlaybackResponse>(`/student/recordings/${recordingId}/playback`, { method: 'POST' });
+}
+
+/** Always mints a fresh signed URL — never reuse a cached `download_url`. */
+export function downloadResource(resourceId: string) {
+  return apiFetch<ApiResourceDownloadResponse>(`/student/resources/${resourceId}/download`, { method: 'POST' });
+}
+
+export function markAnnouncementRead(announcementId: string) {
+  return apiFetch<ApiAnnouncementReadResponse>(`/student/announcements/${announcementId}/read`, { method: 'POST' });
 }

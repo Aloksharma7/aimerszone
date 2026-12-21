@@ -1,24 +1,16 @@
-import { QueryClient } from "@tanstack/react-query";
-import { isNormalizedApiError } from "@/lib/api/contracts";
+import { QueryClient } from '@tanstack/react-query';
 
-/**
- * staleTime > 0 is deliberate: the web app's whole caching story this year
- * was "don't refetch on every navigation, only when something actually
- * changed" (see nepal-lms-frontend's DashboardCache and cache-tag work).
- * Mobile gets the same principle for free from TanStack Query's cache, on
- * top of automatic refetch-on-reconnect for when a phone comes back online.
- */
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30_000,
       retry: (failureCount, error) => {
-        if (isNormalizedApiError(error) && !error.retryable) return false;
+        const normalized = error as { retryable?: boolean } | undefined;
+        // Don't retry a validation/auth/not-found error — only genuinely
+        // transient failures (5xx, network) are retryable per
+        // NormalizedApiError.retryable.
+        if (normalized && typeof normalized.retryable === 'boolean' && !normalized.retryable) return false;
         return failureCount < 2;
       },
-    },
-    mutations: {
-      retry: false,
     },
   },
 });

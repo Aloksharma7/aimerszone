@@ -1,2 +1,8 @@
-/* Administrator oversight of recurring class creation — same screen as Teacher. See (admin)/classes/index.tsx. */
-export { default } from "@/app/(teacher)/classes/recurring";
+/**
+ * `(teacher)/classes/recurring.tsx` is already portal-agnostic — it only
+ * calls `router.back()` on success and never hardcodes a `/(teacher)/...`
+ * path, so Admin reuses it verbatim. See `(admin)/classes/index.tsx`'s
+ * comment for why the underlying `GET/POST /teacher/classes/recurring`
+ * calls it makes work correctly for an admin account.
+ */
+export { default } from '@/app/(teacher)/classes/recurring';

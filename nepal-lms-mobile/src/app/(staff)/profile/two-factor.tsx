@@ -1,1 +1,1 @@
-export { default } from "@/components/account/two-factor-screen";
+export { TwoFactorScreen as default } from '@/components/account/two-factor-screen';

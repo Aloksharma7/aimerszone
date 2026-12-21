@@ -1,97 +1,123 @@
-import { Feather } from "@expo/vector-icons";
-import { FlashList } from "@shopify/flash-list";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { ScreenHeader } from "@/components/screen-header";
-import { StaffStudentRow } from "@/components/staff-student-row";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchStaffStudentsPage } from "@/lib/data/staff";
+import { StatusPill, type StatusTone } from '@/components/ui/badge';
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Fab } from '@/components/ui/fab';
+import { InputField } from '@/components/ui/input';
+import { ListRow } from '@/components/ui/list-row';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { ChipTabs } from '@/components/ui/segmented-control';
+import { COLORS } from '@/constants/theme';
+import { useStaffStudentsQuery } from '@/hooks/use-staff-students';
+import type { StaffStudent, StaffStudentStatus } from '@/types/lms';
 
+const STATUS_OPTIONS = ['All', 'Active', 'Pending', 'Suspended'] as const;
+type StatusOption = (typeof STATUS_OPTIONS)[number];
+
+const STATUS_TO_QUERY: Record<StatusOption, string> = {
+  All: '',
+  Active: 'active',
+  Pending: 'pending',
+  Suspended: 'suspended',
+};
+
+const STATUS_TONE: Record<StaffStudentStatus, StatusTone> = {
+  active: 'success',
+  pending: 'warning',
+  suspended: 'danger',
+};
+
+const STATUS_LABEL: Record<StaffStudentStatus, string> = {
+  active: 'Active',
+  pending: 'Pending',
+  suspended: 'Suspended',
+};
+
+/** Debounces the raw text input so a keystroke doesn't fire a new `GET /staff/students?q=` request on every character. */
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+/**
+ * Students list — `GET /staff/students` (`Staff\StudentController::index()`),
+ * searchable (`?q=`), status-filterable, paginated via `FlashList` +
+ * `useInfiniteQuery`. Mirrors the Batches list's structure
+ * (`(teacher)/batches/index.tsx`) with the Catalogue screen's search input
+ * (`(student)/catalogue/index.tsx`) layered on top.
+ */
 export default function StaffStudentsScreen() {
   const router = useRouter();
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
+  const [search, setSearch] = useState('');
+  const [statusOption, setStatusOption] = useState<StatusOption>('All');
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
+  const students = useStaffStudentsQuery(debouncedSearch, STATUS_TO_QUERY[statusOption]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(search.trim()), 400);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const students = useInfiniteQuery({
-    queryKey: ["staff", "students", debounced],
-    queryFn: ({ pageParam }) => fetchStaffStudentsPage(pageParam, debounced || undefined),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => lastPage.nextPage,
-  });
-
-  const items = students.data?.pages.flatMap((page) => page.items) ?? [];
+  const rows = useMemo(() => students.data?.pages.flatMap((page) => page.items) ?? [], [students.data]);
 
   return (
-    <AppScreen edges={["top"]}>
-      <View className="gap-3 px-5 pt-6">
-        <ScreenHeader
-          title="Students"
-          right={
-            <Pressable
-              onPress={() => router.push("/(staff)/students/new")}
-              className="h-11 w-11 items-center justify-center rounded-full bg-brand-700 active:bg-brand-800"
-            >
-              <Feather name="user-plus" size={18} color="#fff" />
-            </Pressable>
-          }
-        />
-        <View className="h-11 flex-row items-center gap-2 rounded-xl border border-slate-300 bg-white px-3">
-          <Feather name="search" size={16} color="#94a3b8" />
-          <TextInput
-            className="flex-1 text-base text-slate-900"
-            placeholder="Search by name, mobile, or code"
-            value={search}
-            onChangeText={setSearch}
-            autoCapitalize="none"
-          />
-        </View>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Students" onBack={() => router.back()} />
+
+      <View className="px-5 pb-3 pt-4">
+        <InputField placeholder="Search by name or mobile" value={search} onChangeText={setSearch} returnKeyType="search" autoCorrect={false} />
       </View>
+      <ChipTabs options={[...STATUS_OPTIONS]} value={statusOption} onChange={(value) => setStatusOption(value as StatusOption)} className="mb-3" />
 
       {students.isPending ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator color="#1d4ed8" />
+        <View style={{ gap: 12 }} className="px-5">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
         </View>
       ) : students.isError ? (
-        <View className="flex-1 items-center justify-center gap-4 px-6">
-          <Text className="text-center text-sm text-slate-600">{isNormalizedApiError(students.error) ? students.error.message : "Something went wrong."}</Text>
-          <Pressable onPress={() => students.refetch()} className="h-11 items-center justify-center rounded-xl bg-brand-700 px-5 active:bg-brand-800">
-            <Text className="text-sm font-semibold text-white">Try again</Text>
-          </Pressable>
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {students.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => students.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
         </View>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon="users"
+          title="No students found"
+          description={debouncedSearch ? 'Try a different search term.' : 'Students you onboard will show up here.'}
+          action={debouncedSearch ? { label: 'Clear search', onPress: () => setSearch('') } : undefined}
+        />
       ) : (
-        <FlashList
-          data={items}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <View className="px-5 py-1.5">
-              <StaffStudentRow student={item} />
-            </View>
-          )}
-          contentContainerStyle={{ paddingVertical: 16 }}
-          refreshing={students.isRefetching && !students.isFetchingNextPage}
-          onRefresh={() => students.refetch()}
+        <FlashList<StaffStudent>
+          data={rows}
+          keyExtractor={(student) => student.id}
+          contentContainerStyle={{ paddingBottom: 96 }}
           onEndReachedThreshold={0.4}
           onEndReached={() => {
-            if (students.hasNextPage && !students.isFetchingNextPage) students.fetchNextPage();
+            if (students.hasNextPage && !students.isFetchingNextPage) void students.fetchNextPage();
           }}
-          ListEmptyComponent={
-            <View className="mx-5">
-              <EmptyState icon="search" title="No matches" description="Try a different name or mobile number." />
-            </View>
+          ListFooterComponent={
+            students.isFetchingNextPage ? <ActivityIndicator color={COLORS.accent[600]} style={{ marginVertical: 16 }} /> : null
           }
-          ListFooterComponent={students.isFetchingNextPage ? <ActivityIndicator className="py-4" color="#1d4ed8" /> : null}
+          renderItem={({ item }) => (
+            <ListRow
+              title={item.name}
+              subtitle={item.currentCourseTitle ?? item.mobile}
+              trailing={<StatusPill label={STATUS_LABEL[item.status]} tone={STATUS_TONE[item.status]} />}
+              onPress={() => router.push(`/(staff)/students/${item.id}` as never)}
+            />
+          )}
         />
       )}
-    </AppScreen>
+
+      <Fab accessibilityLabel="New student" onPress={() => router.push('/(staff)/students/new' as never)} />
+    </View>
   );
 }

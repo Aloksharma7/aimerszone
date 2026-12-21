@@ -1,161 +1,187 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { ScrollView, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { Button } from "@/components/button";
-import { AdminBatchFormFields, useAdminBatchForm } from "@/components/admin/admin-batch-form";
-import { StatusBadge } from "@/components/status-badge";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { archiveAdminBatch, fetchAdminBatchDetail, updateAdminBatch } from "@/lib/data/admin";
+import {
+  ADMIN_BATCH_SERVER_FIELD_MAP,
+  ADMIN_BATCH_STATUS_OPTIONS,
+  AdminBatchFormFields,
+  adminBatchFormDirtyPayload,
+  useAdminBatchForm,
+} from '@/components/admin/admin-batch-form';
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { StatusPill, type StatusTone } from '@/components/ui/badge';
+import { BottomSheet } from '@/components/ui/bottom-sheet';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { ProgressBar } from '@/components/courses/progress-bar';
+import { SkeletonBlock } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { useAdminBatchQuery, useArchiveAdminBatchMutation, useUpdateAdminBatchMutation } from '@/hooks/use-admin-batches';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { AdminBatch } from '@/types/lms';
 
-export default function AdminBatchDetailScreen() {
-  const { batchId } = useLocalSearchParams<{ batchId: string }>();
-  const router = useRouter();
-  const queryClient = useQueryClient();
+const STATUS_TONE: Record<string, StatusTone> = {
+  draft: 'info',
+  open: 'success',
+  ongoing: 'success',
+  completed: 'info',
+  closed: 'warning',
+  cancelled: 'danger',
+};
 
-  const detail = useQuery({ queryKey: ["admin", "batch", batchId], queryFn: () => fetchAdminBatchDetail(batchId) });
-  const form = useAdminBatchForm(detail.data);
-  const [initializedFor, setInitializedFor] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
+function statusLabel(status: AdminBatch['status']): string {
+  return ADMIN_BATCH_STATUS_OPTIONS.find((option) => option.value === status)?.label ?? status;
+}
 
-  if (detail.data && initializedFor !== detail.data.id) {
-    form.hydrate(detail.data);
-    setInitializedFor(detail.data.id);
-  }
+function ArchiveSheet({ visible, onClose, batchId, onArchived }: { visible: boolean; onClose: () => void; batchId: string; onArchived: () => void }) {
+  const archive = useArchiveAdminBatchMutation(batchId);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const save = useMutation({
-    mutationFn: () => updateAdminBatch(batchId, form.values),
-    onSuccess: () => {
-      setNotice("Batch saved.");
-      queryClient.invalidateQueries({ queryKey: ["admin", "batch", batchId] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "batches"] });
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The batch could not be saved."),
-  });
-
-  const archive = useMutation({
-    mutationFn: () => archiveAdminBatch(batchId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "batches"] });
-      router.back();
-    },
-    onError: (err) => {
-      setConfirmingArchive(false);
-      setArchiveError(isNormalizedApiError(err) ? err.message : "The batch could not be archived.");
-    },
-  });
-
-  function submit() {
-    const validation = form.validate();
-    if (validation) {
-      setError(validation);
-      return;
+  async function handleConfirm() {
+    setFormError(null);
+    try {
+      const result = await archive.mutateAsync();
+      showToast(result.message, 'success');
+      onArchived();
+    } catch (error) {
+      // `batch_in_use` (active students) / `batch_has_pending_payments` (both 409) — surfaced verbatim.
+      setFormError((error as NormalizedApiError).message);
     }
-    setError(null);
-    setNotice(null);
-    save.mutate();
-  }
-
-  if (detail.isPending) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas" edges={["bottom"]}>
-        <ActivityIndicator color="#1d4ed8" />
-      </SafeAreaView>
-    );
-  }
-
-  if (detail.isError) {
-    const message = isNormalizedApiError(detail.error) ? detail.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["bottom"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Button label="Try again" onPress={() => detail.refetch()} fullWidth={false} />
-      </SafeAreaView>
-    );
   }
 
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <View className="flex-row items-center justify-between">
-            <StatusBadge label={form.values.status} tone="info" />
-            <Text className="text-xs text-slate-500">
-              {detail.data.studentsCount}/{detail.data.capacity} students
-            </Text>
-          </View>
+    <BottomSheet visible={visible} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <AppText variant="heading-sm" className="mb-2">
+          Archive batch
+        </AppText>
+        <AppText variant="body" className="mb-4 text-text-secondary">
+          This is a soft, reversible archive — not a permanent delete. Payment and attendance history are unaffected, and it can be restored later from the Archived filter on the Batches list.
+        </AppText>
+        {formError ? (
+          <AppText variant="body" className="mb-3 text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Archive batch" variant="destructive" onPress={handleConfirm} loading={archive.isPending} />
+        <Button label="Cancel" variant="secondary" className="mb-2 mt-3" onPress={onClose} disabled={archive.isPending} />
+      </ScrollView>
+    </BottomSheet>
+  );
+}
 
-          <AdminBatchFormFields values={form.values} update={form.update} />
+/** Split out for the same reason as Courses' `CourseEditForm` — `useAdminBatchForm(batch)` should only ever be constructed once `batch` has actually loaded. */
+function BatchEditForm({ batch, batchId }: { batch: AdminBatch; batchId: string }) {
+  const form = useAdminBatchForm(batch);
+  const updateBatch = useUpdateAdminBatchMutation(batchId);
+  const [formError, setFormError] = useState<string | null>(null);
 
-          {notice ? (
-            <View className="rounded-xl bg-success-100 p-3">
-              <Text className="text-sm text-success-700">{notice}</Text>
-            </View>
-          ) : null}
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
+  const onSubmit = form.handleSubmit(async (values) => {
+    setFormError(null);
+    const payload = adminBatchFormDirtyPayload(values, form.formState.dirtyFields);
+    if (Object.keys(payload).length === 0) {
+      showToast('Nothing to save.', 'success');
+      return;
+    }
+    try {
+      await updateBatch.mutateAsync(payload);
+      showToast('Batch updated.', 'success');
+      form.reset(values);
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = ADMIN_BATCH_SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) form.setError(formField, { message: messages[0] });
+        }
+        return;
+      }
+      setFormError(apiError.message);
+    }
+  });
 
-          <Pressable
-            onPress={submit}
-            disabled={save.isPending}
-            className="h-12 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-          >
-            {save.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Save changes</Text>}
-          </Pressable>
+  return (
+    <View style={{ gap: 20 }}>
+      <AdminBatchFormFields form={form} initialCourseTitle={batch.courseTitle} />
+      {formError ? (
+        <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+          {formError}
+        </AppText>
+      ) : null}
+      <Button label="Save changes" onPress={onSubmit} loading={updateBatch.isPending} />
+    </View>
+  );
+}
 
-          <View className="gap-3 rounded-2xl border border-danger-200 bg-white p-4 shadow-sm">
-            <Text className="text-base font-bold text-slate-950">Archive this batch</Text>
-            <Text className="text-sm text-slate-600">
-              It disappears from the catalogue and from every list, and no new enrolment can reference it. Existing payment
-              records, receipts and attendance history are kept intact.
-            </Text>
-            {archiveError ? (
-              <View className="rounded-xl bg-danger-100 p-3">
-                <Text className="text-sm text-danger-700">{archiveError}</Text>
+/**
+ * Batch detail/edit — `GET /admin/batches/{batch}`
+ * (`Admin\BatchController::show()`), which — like `CourseController::show()`
+ * — resolves against the non-trashed scope only, so this screen is
+ * unreachable for an archived batch (the list shows "Restore" inline
+ * instead of navigating here for those rows).
+ */
+export default function AdminBatchDetailScreen() {
+  const router = useRouter();
+  const { batchId } = useLocalSearchParams<{ batchId: string }>();
+  const detail = useAdminBatchQuery(batchId);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+
+  if (!batchId) return null;
+
+  const percent = detail.data && detail.data.capacity > 0 ? Math.min(100, (detail.data.studentsCount / detail.data.capacity) * 100) : 0;
+
+  return (
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Batch" onBack={() => router.back()} />
+
+      {detail.isPending ? (
+        <View style={{ gap: 16 }} className="px-5 pt-4">
+          <SkeletonBlock width="100%" height={140} radius={22} />
+          <SkeletonBlock width="100%" height={200} radius={16} />
+        </View>
+      ) : detail.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {detail.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => detail.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 20, gap: 20, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+          <Card variant="hero">
+            <View className="flex-row items-start justify-between">
+              <View className="flex-1 pr-3">
+                <AppText variant="heading-sm" numberOfLines={2}>
+                  {detail.data.title}
+                </AppText>
+                <AppText variant="body" className="mt-1 text-text-secondary" numberOfLines={1}>
+                  {detail.data.courseTitle}
+                </AppText>
               </View>
-            ) : null}
-            {confirmingArchive ? (
-              <View className="flex-row gap-3">
-                <Pressable
-                  onPress={() => archive.mutate()}
-                  disabled={archive.isPending}
-                  className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-danger-700 active:opacity-90 disabled:opacity-60"
-                >
-                  {archive.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-bold text-white">Yes, archive it</Text>}
-                </Pressable>
-                <Pressable
-                  onPress={() => setConfirmingArchive(false)}
-                  disabled={archive.isPending}
-                  className="h-11 flex-1 items-center justify-center rounded-xl border border-slate-300 active:bg-slate-100"
-                >
-                  <Text className="text-sm font-bold text-slate-700">Cancel</Text>
-                </Pressable>
+              <StatusPill label={statusLabel(detail.data.status)} tone={STATUS_TONE[detail.data.status] ?? 'info'} />
+            </View>
+            <AppText variant="caption" className="mt-3 text-text-muted" numberOfLines={1}>
+              {detail.data.teacherNames.length > 0 ? detail.data.teacherNames.join(', ') : 'No teacher assigned'}
+            </AppText>
+            <View className="mt-3">
+              <View className="mb-1 flex-row items-center justify-between">
+                <AppText variant="caption" numeric>
+                  {detail.data.capacity > 0 ? `${detail.data.studentsCount}/${detail.data.capacity} students` : `${detail.data.studentsCount} students`}
+                </AppText>
               </View>
-            ) : (
-              <Pressable
-                onPress={() => {
-                  setArchiveError(null);
-                  setConfirmingArchive(true);
-                }}
-                className="h-11 flex-row items-center justify-center gap-2 rounded-xl border border-danger-300 active:bg-danger-100"
-              >
-                <Feather name="archive" size={16} color="#b91c1c" />
-                <Text className="text-sm font-bold text-danger-700">Archive batch</Text>
-              </Pressable>
-            )}
-          </View>
+              {detail.data.capacity > 0 ? <ProgressBar percent={percent} /> : null}
+            </View>
+          </Card>
+
+          <BatchEditForm batch={detail.data} batchId={batchId} />
+
+          <Button label="Archive batch" variant="destructive-outline" onPress={() => setArchiveOpen(true)} />
         </ScrollView>
-      </KeyboardAvoidingView>
-    </AppScreen>
+      )}
+
+      {detail.data ? <ArchiveSheet visible={archiveOpen} onClose={() => setArchiveOpen(false)} batchId={batchId} onArchived={() => router.back()} /> : null}
+    </View>
   );
 }

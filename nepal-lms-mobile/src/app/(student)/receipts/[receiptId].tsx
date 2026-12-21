@@ -1,89 +1,125 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useLocalSearchParams } from "expo-router";
-import { ActivityIndicator, Linking, Pressable, ScrollView, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Linking, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AppScreen } from "@/components/app-screen";
-import { Button } from "@/components/button";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { downloadReceipt, fetchReceipt } from "@/lib/data/student";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { SkeletonBlock } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { API_ERROR_CODES } from '@/lib/api/contracts';
+import { useDownloadReceiptMutation, useReceiptQuery } from '@/hooks/use-receipts';
+import { resolveAssetUrl } from '@/lib/api/assets';
+import { formatDate, formatNpr } from '@/lib/data/format';
+import type { Receipt } from '@/types/lms';
 
-export default function ReceiptDetailScreen() {
-  const { receiptId } = useLocalSearchParams<{ receiptId: string }>();
-  const receipt = useQuery({ queryKey: ["student", "receipt", receiptId], queryFn: () => fetchReceipt(receiptId) });
-  const download = useMutation({
-    mutationFn: () => downloadReceipt(receiptId),
-    onSuccess: (destination) => Linking.openURL(destination.url),
-  });
-
-  if (receipt.isPending) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas" edges={["bottom"]}>
-        <ActivityIndicator color="#1d4ed8" />
-      </SafeAreaView>
-    );
-  }
-
-  if (receipt.isError) {
-    const message = isNormalizedApiError(receipt.error) ? receipt.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["bottom"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Button label="Try again" onPress={() => receipt.refetch()} fullWidth={false} />
-      </SafeAreaView>
-    );
-  }
-
-  const data = receipt.data;
-
+function DetailRow({ label, value, numeric = false }: { label: string; value: string; numeric?: boolean }) {
   return (
-    <AppScreen edges={["bottom"]}>
-      <ScrollView contentContainerClassName="gap-6 px-5 py-6">
-        <View className="items-center rounded-2xl bg-brand-900 p-6">
-          <Feather name="check-circle" size={32} color="#ffffff" />
-          <Text className="mt-3 text-xs font-bold uppercase tracking-wide text-brand-100">Payment receipt</Text>
-          <Text className="mt-1 text-2xl font-bold text-white">Rs. {data.amountNpr.toLocaleString("en-IN")}</Text>
-          <Text className="mt-1 text-sm text-brand-100">{data.issuedAt}</Text>
-        </View>
-
-        <View className="gap-3 rounded-2xl border border-slate-100 bg-white shadow-sm p-4">
-          <DetailRow label="Reference" value={data.paymentReference} />
-          <DetailRow label="Student" value={`${data.studentName}${data.studentCode ? ` (${data.studentCode})` : ""}`} />
-          <DetailRow label="Course" value={data.courseTitle} />
-          <DetailRow label="Batch" value={data.batchTitle} />
-          <DetailRow label="Payment method" value={data.paymentMethod} />
-        </View>
-
-        <Pressable
-          onPress={() => download.mutate()}
-          disabled={download.isPending}
-          className="h-12 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-        >
-          {download.isPending ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <>
-              <Feather name="download" size={18} color="#fff" />
-              <Text className="text-sm font-bold text-white">Download PDF</Text>
-            </>
-          )}
-        </Pressable>
-        {download.isError ? (
-          <Text className="text-center text-xs text-danger-700">
-            {isNormalizedApiError(download.error) ? download.error.message : "Could not download the receipt."}
-          </Text>
-        ) : null}
-      </ScrollView>
-    </AppScreen>
+    <View className="flex-row items-start justify-between border-t border-border py-3" style={{ gap: 12 }}>
+      <AppText variant="caption" className="text-text-secondary">
+        {label}
+      </AppText>
+      <AppText variant="body-emphasis" className="flex-1 text-right" numberOfLines={2} numeric={numeric}>
+        {value}
+      </AppText>
+    </View>
   );
 }
 
-function DetailRow({ label, value }: { label: string; value: string }) {
+/** A payment has no server-exposed "receipt number" field (API-CONTRACT.md's `ApiReceipt` only carries `payment_reference`) — the closest stand-in, falling back to a short slice of the receipt id when even that's missing. */
+function receiptNumber(receipt: Receipt): string {
+  return receipt.paymentReference ?? receipt.id.slice(0, 8).toUpperCase();
+}
+
+/**
+ * Receipt detail — DESIGN-SYSTEM.md §8.5. A single centered document-style
+ * card mimicking the actual receipt (institution name, amount, date,
+ * method, receipt number) with a full-width primary "Download PDF" button
+ * pinned above the safe area. `GET /student/receipts/{receiptId}` 404s
+ * (not 403) for a receipt that isn't this student's own.
+ */
+export default function ReceiptDetailScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { receiptId } = useLocalSearchParams<{ receiptId: string }>();
+  const receipt = useReceiptQuery(receiptId);
+  const download = useDownloadReceiptMutation();
+
+  async function handleDownload() {
+    if (!receiptId) return;
+    try {
+      const destination = await download.mutateAsync(receiptId);
+      // The backend returns this signed PDF link relative to the API
+      // (MediaLinkService, nepal-lms-api) — a mobile app has no same-origin
+      // proxy the way the web app does, so it has to be prefixed with the
+      // real API origin before Linking can open it at all. This was the
+      // exact reason the download button appeared to do nothing.
+      const url = resolveAssetUrl(destination.url);
+      if (!url) throw new Error('No download link was returned.');
+      await Linking.openURL(url);
+    } catch (error) {
+      showToast((error as { message?: string })?.message ?? 'Unable to download this receipt right now.', 'danger');
+    }
+  }
+
   return (
-    <View>
-      <Text className="text-xs text-slate-500">{label}</Text>
-      <Text className="mt-0.5 text-sm font-medium text-slate-900">{value}</Text>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Receipt" onBack={() => router.back()} />
+
+      {receipt.isPending ? (
+        <View style={{ gap: 12 }} className="px-5 pt-6">
+          <SkeletonBlock width="100%" height={220} radius={16} />
+        </View>
+      ) : receipt.isError ? (
+        receipt.error.code === API_ERROR_CODES.notFound ? (
+          <EmptyState icon="file-minus" title="Receipt not found" description="This receipt doesn't exist or isn't available to you." />
+        ) : (
+          <View className="flex-1 items-center justify-center px-8">
+            <AppText variant="body" className="text-center text-danger-700">
+              {receipt.error.message}
+            </AppText>
+            <Button label="Try again" onPress={() => receipt.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+          </View>
+        )
+      ) : (
+        <View className="flex-1 px-5 pt-6">
+          {/* Document-style card — DESIGN-SYSTEM.md §8.5 calls out crisp
+              borders and monospaced-feeling number alignment as the one
+              deliberate exception to the app's usual soft-card treatment,
+              since this is standing in for a real financial document. */}
+          <View className="rounded-lg border border-border bg-surface p-5">
+            <View className="items-center border-b border-border pb-5">
+              <AppText variant="overline">AIMERS ZONE</AppText>
+              <AppText variant="heading" className="mt-1">
+                Payment receipt
+              </AppText>
+              <AppText variant="display" numeric className="mt-4">
+                {formatNpr(receipt.data.amountNpr)}
+              </AppText>
+            </View>
+            <View>
+              <DetailRow label="Receipt number" value={receiptNumber(receipt.data)} numeric />
+              <DetailRow label="Date issued" value={formatDate(receipt.data.issuedAt)} numeric />
+              <DetailRow label="Student" value={[receipt.data.studentName, receipt.data.studentCode].filter(Boolean).join(' • ')} />
+              <DetailRow
+                label="Course"
+                value={[receipt.data.courseTitle, receipt.data.batchTitle].filter(Boolean).join(' • ') || '—'}
+              />
+              <DetailRow label="Payment method" value={receipt.data.paymentMethod ?? '—'} />
+            </View>
+          </View>
+        </View>
+      )}
+
+      {receipt.data ? (
+        <View
+          style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+          className="border-t border-border bg-surface px-5 pt-4"
+        >
+          <Button label="Download PDF" leadingIcon="download" onPress={handleDownload} loading={download.isPending} />
+        </View>
+      ) : null}
     </View>
   );
 }

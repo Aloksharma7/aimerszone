@@ -1,142 +1,171 @@
-import { Feather } from "@expo/vector-icons";
-import { FlashList } from "@shopify/flash-list";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, ScrollView, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { StatusBadge } from "@/components/status-badge";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchAdminCoursesPage } from "@/lib/data/admin";
-import type { AdminCourseSummary } from "@/types/lms";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { SelectableChip, StatusPill, type StatusTone } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ChipTabs } from '@/components/ui/segmented-control';
+import { CourseThumbnail } from '@/components/courses/course-thumbnail';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Fab } from '@/components/ui/fab';
+import { InputField } from '@/components/ui/input';
+import { ListRow } from '@/components/ui/list-row';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { COLORS } from '@/constants/theme';
+import { useAdminCategoriesQuery } from '@/hooks/use-admin-categories';
+import { useAdminCoursesQuery, useRestoreAdminCourseMutation } from '@/hooks/use-admin-courses';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import { formatNpr } from '@/lib/data/format';
+import type { AdminCourse } from '@/types/lms';
 
-const filters = [
-  { value: undefined, label: "All" },
-  { value: "published", label: "Published" },
-  { value: "draft", label: "Draft" },
-];
+const STATUS_OPTIONS = ['All', 'Published', 'Draft', 'Archived'] as const;
+type StatusOption = (typeof STATUS_OPTIONS)[number];
 
-export default function AdminCoursesScreen() {
-  const router = useRouter();
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [status, setStatus] = useState<string | undefined>(undefined);
+const STATUS_TO_QUERY: Record<StatusOption, string> = {
+  All: '',
+  Published: 'published',
+  Draft: 'draft',
+  Archived: 'archived',
+};
 
+/** Debounces the raw text input so a keystroke doesn't fire a new `GET /admin/courses?q=` request on every character. */
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(search.trim()), 400);
+    const timer = setTimeout(() => setDebounced(value), delayMs);
     return () => clearTimeout(timer);
-  }, [search]);
-
-  const courses = useInfiniteQuery({
-    queryKey: ["admin", "courses", debounced, status],
-    queryFn: ({ pageParam }) => fetchAdminCoursesPage(pageParam, debounced || undefined, status),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => lastPage.nextPage,
-  });
-
-  const items = courses.data?.pages.flatMap((page) => page.items) ?? [];
-
-  return (
-    <AppScreen edges={["top"]}>
-      <View className="gap-3 px-5 pt-6">
-        <View className="flex-row items-center justify-between">
-          <Text className="text-2xl font-bold text-slate-950">Courses</Text>
-          <Pressable
-            onPress={() => router.push("/(admin)/courses/new")}
-            className="h-10 flex-row items-center gap-1.5 rounded-xl bg-brand-700 px-3.5 active:bg-brand-800"
-          >
-            <Feather name="plus" size={16} color="#fff" />
-            <Text className="text-sm font-bold text-white">New</Text>
-          </Pressable>
-        </View>
-
-        <View className="h-11 flex-row items-center gap-2 rounded-xl border border-slate-300 bg-white px-3">
-          <Feather name="search" size={16} color="#94a3b8" />
-          <TextInput className="flex-1 text-base text-slate-900" placeholder="Search courses" value={search} onChangeText={setSearch} autoCapitalize="none" />
-        </View>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View className="flex-row gap-2">
-            {filters.map((filter) => {
-              const selected = status === filter.value;
-              return (
-                <Pressable
-                  key={filter.label}
-                  onPress={() => setStatus(filter.value)}
-                  className={`rounded-full border px-3.5 py-2 ${selected ? "border-brand-700 bg-brand-700" : "border-slate-300 bg-white"}`}
-                >
-                  <Text className={`text-sm font-medium ${selected ? "text-white" : "text-slate-700"}`}>{filter.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-      </View>
-
-      {courses.isPending ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator color="#1d4ed8" />
-        </View>
-      ) : courses.isError ? (
-        <View className="flex-1 items-center justify-center gap-4 px-6">
-          <Text className="text-center text-sm text-slate-600">{isNormalizedApiError(courses.error) ? courses.error.message : "Something went wrong."}</Text>
-          <Pressable onPress={() => courses.refetch()} className="h-11 items-center justify-center rounded-xl bg-brand-700 px-5 active:bg-brand-800">
-            <Text className="text-sm font-semibold text-white">Try again</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <FlashList
-          data={items}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <View className="px-5 py-1.5">
-              <CourseRow course={item} />
-            </View>
-          )}
-          contentContainerStyle={{ paddingVertical: 16 }}
-          refreshing={courses.isRefetching && !courses.isFetchingNextPage}
-          onRefresh={() => courses.refetch()}
-          onEndReachedThreshold={0.4}
-          onEndReached={() => {
-            if (courses.hasNextPage && !courses.isFetchingNextPage) courses.fetchNextPage();
-          }}
-          ListEmptyComponent={
-            <View className="mx-5">
-              <EmptyState icon="search" title="No matches" description="Try a different search term." />
-            </View>
-          }
-          ListFooterComponent={courses.isFetchingNextPage ? <ActivityIndicator className="py-4" color="#1d4ed8" /> : null}
-        />
-      )}
-    </AppScreen>
-  );
+  }, [value, delayMs]);
+  return debounced;
 }
 
-function CourseRow({ course }: { course: AdminCourseSummary }) {
+/**
+ * Courses list — `GET /admin/courses` (`Admin\CourseController::index()`),
+ * searchable (`?q=`), status- and category-filterable, paginated via
+ * `FlashList` + `useInfiniteQuery`. Mirrors the Users list's structure
+ * (`(admin)/users/index.tsx`) with a category chip row swapped in for the
+ * role row.
+ *
+ * "Archived" here is `?status=archived`, which the backend treats as a
+ * different concept from the `published`/`draft` `CourseStatus` values it
+ * also accepts under the same param — a soft-deleted course, not a
+ * `CourseStatus::Archived` value (that enum case is unused). See
+ * `CourseController::index()`'s own comment on this. Selecting it changes
+ * what a row's status pill means (every row IS archived, so the pill just
+ * reads "Archived" rather than reflecting `published`).
+ *
+ * `show()`/`update()`/`destroy()` all resolve a course against the
+ * non-trashed scope — an archived course's own detail screen would 404
+ * before a "Restore" button placed there could ever be reached. So an
+ * archived row doesn't navigate to the detail screen at all; it shows an
+ * inline "Restore" action right here instead.
+ */
+export default function AdminCoursesScreen() {
   const router = useRouter();
+  const [search, setSearch] = useState('');
+  const [statusOption, setStatusOption] = useState<StatusOption>('All');
+  const [categoryId, setCategoryId] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
+  const categories = useAdminCategoriesQuery();
+  const courses = useAdminCoursesQuery(debouncedSearch, STATUS_TO_QUERY[statusOption], categoryId);
+  const restoreCourse = useRestoreAdminCourseMutation();
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  async function handleRestore(course: AdminCourse) {
+    setRestoringId(course.id);
+    try {
+      const result = await restoreCourse.mutateAsync(course.id);
+      showToast(result.message, 'success');
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
+  const rows = useMemo(() => courses.data?.pages.flatMap((page) => page.items) ?? [], [courses.data]);
 
   return (
-    <Pressable
-      onPress={() => router.push({ pathname: "/(admin)/courses/[courseId]", params: { courseId: course.id } })}
-      className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm active:bg-slate-50"
-    >
-      <View className="flex-row items-start justify-between gap-2">
-        <Text className="flex-1 text-sm font-semibold text-slate-900" numberOfLines={1}>
-          {course.title}
-        </Text>
-        <StatusBadge label={course.published ? "Published" : "Draft"} tone={course.published ? "success" : "neutral"} />
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Courses" onBack={() => router.back()} />
+
+      <View className="px-5 pb-3 pt-4">
+        <InputField placeholder="Search by title or code" value={search} onChangeText={setSearch} returnKeyType="search" autoCorrect={false} />
       </View>
-      <Text className="mt-0.5 text-xs text-slate-500" numberOfLines={1}>
-        {course.code} · {course.categoryName ?? "No category"}
-      </Text>
-      <View className="mt-2 flex-row items-center justify-between">
-        <Text className="text-sm font-bold text-slate-900">
-          {course.accessType === "free" ? "Free" : `Rs. ${(course.startingPriceNpr ?? 0).toLocaleString("en-IN")}`}
-        </Text>
-        <Text className="text-xs text-slate-400">{course.availableBatches ?? 0} open batch{course.availableBatches === 1 ? "" : "es"}</Text>
-      </View>
-    </Pressable>
+      <ChipTabs options={[...STATUS_OPTIONS]} value={statusOption} onChange={(value) => setStatusOption(value as StatusOption)} className="mb-2" />
+
+      {categories.data && categories.data.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }} className="mb-3">
+          <SelectableChip label="All categories" selected={categoryId === ''} onPress={() => setCategoryId('')} />
+          {categories.data.map((category) => (
+            <SelectableChip key={category.id} label={category.name} selected={categoryId === category.id} onPress={() => setCategoryId(category.id)} />
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {courses.isPending ? (
+        <View style={{ gap: 12 }} className="px-5">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </View>
+      ) : courses.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {courses.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => courses.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon="book-open"
+          title="No courses found"
+          description={debouncedSearch || statusOption !== 'All' || categoryId ? 'Try a different search or filter.' : 'Courses you create will show up here.'}
+          action={debouncedSearch ? { label: 'Clear search', onPress: () => setSearch('') } : undefined}
+        />
+      ) : (
+        <FlashList<AdminCourse>
+          data={rows}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{ paddingBottom: 96 }}
+          onEndReachedThreshold={0.4}
+          onEndReached={() => {
+            if (courses.hasNextPage && !courses.isFetchingNextPage) void courses.fetchNextPage();
+          }}
+          ListFooterComponent={courses.isFetchingNextPage ? <ActivityIndicator color={COLORS.accent[600]} style={{ marginVertical: 16 }} /> : null}
+          renderItem={({ item }) => {
+            const isArchivedView = statusOption === 'Archived';
+            const statusLabel = isArchivedView ? 'Archived' : item.published ? 'Published' : 'Draft';
+            const statusTone: StatusTone = isArchivedView ? 'info' : item.published ? 'success' : 'warning';
+            const priceLabel = item.accessType === 'free' ? 'Free' : formatNpr(item.startingPriceNpr);
+            return (
+              <ListRow
+                leading={<CourseThumbnail uri={item.thumbnailUrl} width={40} radius={8} />}
+                title={item.title}
+                subtitle={item.category?.name ?? 'Uncategorized'}
+                trailing={
+                  isArchivedView ? (
+                    <Button label="Restore" variant="secondary" fullWidth={false} loading={restoringId === item.id} onPress={() => handleRestore(item)} />
+                  ) : (
+                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      <StatusPill label={statusLabel} tone={statusTone} />
+                      <AppText variant="caption" numeric>
+                        {priceLabel}
+                      </AppText>
+                    </View>
+                  )
+                }
+                onPress={isArchivedView ? undefined : () => router.push(`/(admin)/courses/${item.id}` as never)}
+              />
+            );
+          }}
+        />
+      )}
+
+      <Fab accessibilityLabel="New course" onPress={() => router.push('/(admin)/courses/new' as never)} />
+    </View>
   );
 }

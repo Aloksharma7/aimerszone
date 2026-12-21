@@ -1,59 +1,62 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { AdminBatchFormFields, useAdminBatchForm } from "@/components/admin/admin-batch-form";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { createAdminBatch } from "@/lib/data/admin";
+import {
+  ADMIN_BATCH_SERVER_FIELD_MAP,
+  AdminBatchFormFields,
+  adminBatchFormValuesToPayload,
+  useAdminBatchForm,
+} from '@/components/admin/admin-batch-form';
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { Button } from '@/components/ui/button';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { useCreateAdminBatchMutation } from '@/hooks/use-admin-batches';
+import type { NormalizedApiError } from '@/lib/api/contracts';
 
-export default function NewAdminBatchScreen() {
+/**
+ * New batch — `POST /admin/batches` (`Admin\BatchController::store()`).
+ * Mirrors `(admin)/courses/new.tsx`'s shape exactly (one form, one submit
+ * button, server validation errors mapped back onto fields).
+ */
+export default function NewBatchScreen() {
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const form = useAdminBatchForm(null);
-  const [error, setError] = useState<string | null>(null);
+  const form = useAdminBatchForm();
+  const createBatch = useCreateAdminBatchMutation();
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const submit = useMutation({
-    mutationFn: () => createAdminBatch(form.values),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "batches"] });
+  const onSubmit = form.handleSubmit(async (values) => {
+    setFormError(null);
+    try {
+      await createBatch.mutateAsync(adminBatchFormValuesToPayload(values));
+      showToast('Batch created.', 'success');
       router.back();
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The batch could not be saved."),
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = ADMIN_BATCH_SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) form.setError(formField, { message: messages[0] });
+        }
+        return;
+      }
+      setFormError(apiError.message);
+    }
   });
 
-  function submitForm() {
-    const validation = form.validate();
-    if (validation) {
-      setError(validation);
-      return;
-    }
-    setError(null);
-    submit.mutate();
-  }
-
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <AdminBatchFormFields values={form.values} update={form.update} />
-
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
-
-          <Pressable
-            onPress={submitForm}
-            disabled={submit.isPending}
-            className="h-12 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-          >
-            {submit.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Create batch</Text>}
-          </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </AppScreen>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <DetailAppBar title="New batch" onBack={() => router.back()} />
+      <ScrollView className="flex-1" contentContainerStyle={{ padding: 20, gap: 20, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+        <AdminBatchFormFields form={form} showCodeField />
+        {formError ? (
+          <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Create batch" onPress={onSubmit} loading={createBatch.isPending} />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

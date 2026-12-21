@@ -1,140 +1,160 @@
-import { Feather } from "@expo/vector-icons";
-import { FlashList } from "@shopify/flash-list";
-import { useMutation, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { ActivityIndicator, Linking, Pressable, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import type { Href } from 'expo-router';
+import { useState } from 'react';
+import { View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { Button } from "@/components/button";
-import { ScreenHeader } from "@/components/screen-header";
-import { StatusBadge } from "@/components/status-badge";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchTeacherClassesPage, startClassSession } from "@/lib/data/teacher";
-import type { TeacherSession } from "@/types/lms";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { StatusPill } from '@/components/ui/badge';
+import { BottomSheet } from '@/components/ui/bottom-sheet';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Fab } from '@/components/ui/fab';
+import { LiveBadge } from '@/components/ui/live-badge';
+import { ChipTabs } from '@/components/ui/segmented-control';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { useTeacherClassesQuery } from '@/hooks/use-teacher-classes';
+import { formatDate, formatTime } from '@/lib/data/format';
+import type { TeacherClassSession } from '@/types/lms';
 
-const toneByStatus: Record<TeacherSession["status"], "warning" | "info" | "success" | "neutral" | "danger"> = {
-  live: "danger",
-  scheduled: "info",
-  completed: "success",
-  rescheduled: "warning",
-  cancelled: "neutral",
+const FILTERS = ['All', 'Scheduled', 'Live', 'Completed', 'Rescheduled', 'Cancelled'] as const;
+type Filter = (typeof FILTERS)[number];
+
+const FILTER_TO_STATUS: Record<Filter, string | undefined> = {
+  All: undefined,
+  Scheduled: 'scheduled',
+  Live: 'live',
+  Completed: 'completed',
+  Rescheduled: 'rescheduled',
+  Cancelled: 'cancelled',
 };
 
-type ClassesHref = "/(teacher)/classes/new" | "/(admin)/classes/new" | "/(teacher)/classes/recurring" | "/(admin)/classes/recurring";
-
-export function ClassesListScreen({ newHref, recurringHref }: { newHref: ClassesHref; recurringHref: ClassesHref }) {
-  const router = useRouter();
-  const classes = useInfiniteQuery({
-    queryKey: ["teacher", "classes"],
-    queryFn: ({ pageParam }) => fetchTeacherClassesPage(pageParam),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => lastPage.nextPage,
-  });
-
-  if (classes.isPending) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas" edges={["top"]}>
-        <ActivityIndicator color="#1d4ed8" />
-      </SafeAreaView>
-    );
-  }
-
-  if (classes.isError) {
-    const message = isNormalizedApiError(classes.error) ? classes.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["top"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Button label="Try again" onPress={() => classes.refetch()} fullWidth={false} />
-      </SafeAreaView>
-    );
-  }
-
-  const items = classes.data.pages.flatMap((page) => page.items);
-
-  return (
-    <AppScreen edges={["top"]}>
-      <View className="gap-3 px-5 pt-6">
-        <ScreenHeader title="Classes" />
-        <View className="flex-row gap-3">
-          <Pressable
-            onPress={() => router.push(newHref)}
-            className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800"
-          >
-            <Feather name="plus" size={16} color="#fff" />
-            <Text className="text-sm font-bold text-white">New class</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => router.push(recurringHref)}
-            className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl border border-slate-300 active:bg-slate-100"
-          >
-            <Feather name="repeat" size={16} color="#1d4ed8" />
-            <Text className="text-sm font-bold text-brand-700">Recurring</Text>
-          </Pressable>
-        </View>
-      </View>
-      <FlashList
-        data={items}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <View className="px-5 py-1.5">
-            <ClassRow session={item} />
-          </View>
-        )}
-        contentContainerStyle={{ paddingVertical: 16 }}
-        refreshing={classes.isRefetching && !classes.isFetchingNextPage}
-        onRefresh={() => classes.refetch()}
-        onEndReachedThreshold={0.4}
-        onEndReached={() => {
-          if (classes.hasNextPage && !classes.isFetchingNextPage) classes.fetchNextPage();
-        }}
-        ListEmptyComponent={
-          <View className="mx-5">
-            <EmptyState icon="video" title="No classes scheduled" description="Classes you schedule will appear here." />
-          </View>
-        }
-        ListFooterComponent={classes.isFetchingNextPage ? <ActivityIndicator className="py-4" color="#1d4ed8" /> : null}
-      />
-    </AppScreen>
-  );
+/** `ClassSessionStatus` -> the status pill shown for a row when it's not `live` (which gets `LiveBadge` instead) and not `scheduled` (whose time caption already carries the meaning). */
+function statusPill(status: TeacherClassSession['status']) {
+  if (status === 'cancelled') return <StatusPill label="Cancelled" tone="danger" />;
+  if (status === 'rescheduled') return <StatusPill label="Rescheduled" tone="warning" />;
+  if (status === 'completed') return <StatusPill label="Completed" tone="info" />;
+  return null;
 }
 
-function ClassRow({ session }: { session: TeacherSession }) {
-  const queryClient = useQueryClient();
-  const start = useMutation({
-    mutationFn: () => startClassSession(session.id),
-    onSuccess: async (destination) => {
-      await queryClient.invalidateQueries({ queryKey: ["teacher", "classes"] });
-      await Linking.openURL(destination.redirectUrl);
-    },
-  });
+export type ClassesListScreenProps = {
+  /** Route to the single-class creation form, e.g. `/(teacher)/classes/new`. */
+  newHref: Href;
+  /** Route to the recurring-classes creation form, e.g. `/(teacher)/classes/recurring`. */
+  recurringHref: Href;
+  /** Builds the detail route for one row's session id, e.g. `` (id) => `/(teacher)/classes/${id}` ``. */
+  detailHrefBuilder: (sessionId: string) => Href;
+};
+
+/**
+ * Classes list — `GET /teacher/classes` (`ClassSessionController::index()`),
+ * filterable by `status`, paginated. FAB opens a small sheet choosing
+ * between the two creation flows this backend supports: a single class or
+ * a bulk recurring schedule.
+ *
+ * Portal-agnostic: every navigation target is passed in by the caller
+ * rather than hardcoded, so both `(teacher)/classes/index.tsx` and
+ * `(admin)/classes/index.tsx` can render this with their own route
+ * prefixes. This works for Admin because `EnsureRole` (role:teacher)
+ * explicitly bypasses for `$user->isAdmin()`, and
+ * `AccessGuard::taughtBatchIds()` returns every batch id for an admin —
+ * the same `GET /teacher/classes` call this screen makes shows every
+ * batch's classes institution-wide when called as an admin, not an empty
+ * list.
+ */
+export function ClassesListScreen({ newHref, recurringHref, detailHrefBuilder }: ClassesListScreenProps) {
+  const router = useRouter();
+  const [filter, setFilter] = useState<Filter>('All');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const classes = useTeacherClassesQuery({ status: FILTER_TO_STATUS[filter] });
+
+  const rows = classes.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-      <View className="flex-row items-start justify-between gap-2">
-        <Text className="flex-1 text-sm font-semibold text-slate-900">{session.title}</Text>
-        <StatusBadge label={session.status} tone={toneByStatus[session.status]} />
-      </View>
-      <Text className="mt-0.5 text-xs text-slate-500">
-        {session.batchTitle} · {session.date}, {session.timeRange}
-      </Text>
-      <Text className="mt-0.5 text-xs text-slate-500">
-        {session.studentsCount} student{session.studentsCount === 1 ? "" : "s"}
-      </Text>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Classes" onBack={() => router.back()} />
+      <ChipTabs options={[...FILTERS]} value={filter} onChange={(value) => setFilter(value as Filter)} className="py-3" />
 
-      {session.canStart && session.startAvailable ? (
-        <Pressable
-          onPress={() => start.mutate()}
-          disabled={start.isPending}
-          className="mt-3 h-10 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-        >
-          {start.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-semibold text-white">Start class</Text>}
-        </Pressable>
-      ) : null}
-      {start.isError ? (
-        <Text className="mt-2 text-xs text-danger-700">{isNormalizedApiError(start.error) ? start.error.message : "Could not start the class."}</Text>
-      ) : null}
+      {classes.isPending ? (
+        <View style={{ gap: 12 }} className="px-5">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </View>
+      ) : classes.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {classes.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => classes.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : rows.length === 0 ? (
+        <EmptyState icon="calendar" title="No classes" description="Classes matching this filter will show up here." />
+      ) : (
+        <FlashList<TeacherClassSession>
+          data={rows}
+          keyExtractor={(session) => session.id}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 96 }}
+          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+          onEndReachedThreshold={0.4}
+          onEndReached={() => {
+            if (classes.hasNextPage && !classes.isFetchingNextPage) void classes.fetchNextPage();
+          }}
+          ListFooterComponent={classes.isFetchingNextPage ? <ListRowSkeleton /> : null}
+          renderItem={({ item }) => (
+            <Card variant="standard" onPress={() => router.push(detailHrefBuilder(item.id))}>
+              <View className="flex-row items-center justify-between">
+                <View className="flex-1 pr-3">
+                  <View className="flex-row items-center" style={{ gap: 8 }}>
+                    <AppText variant="body-emphasis" numberOfLines={1}>
+                      {item.title}
+                    </AppText>
+                    {item.status === 'live' ? <LiveBadge /> : null}
+                  </View>
+                  <AppText variant="caption" className="mt-0.5" numberOfLines={1}>
+                    {item.batchTitle} · {item.studentsCount} students
+                  </AppText>
+                  <AppText variant="caption" className="mt-0.5 text-text-muted" numberOfLines={1}>
+                    {formatDate(item.startsAt)} · {formatTime(item.startsAt)}–{formatTime(item.endsAt)}
+                  </AppText>
+                </View>
+                {statusPill(item.status)}
+              </View>
+              {item.attendanceState === 'pending' && item.status === 'completed' ? (
+                <AppText variant="caption" className="mt-2 text-warning-700 dark:text-warning-500">
+                  Attendance not finalized
+                </AppText>
+              ) : null}
+            </Card>
+          )}
+        />
+      )}
+
+      <Fab onPress={() => setSheetOpen(true)} accessibilityLabel="Schedule a class" />
+
+      <BottomSheet visible={sheetOpen} onClose={() => setSheetOpen(false)}>
+        <AppText variant="heading-sm" className="mb-4">
+          Schedule a class
+        </AppText>
+        <Button
+          label="Single class"
+          onPress={() => {
+            setSheetOpen(false);
+            router.push(newHref);
+          }}
+        />
+        <Button
+          label="Recurring classes"
+          variant="secondary"
+          className="mt-3"
+          onPress={() => {
+            setSheetOpen(false);
+            router.push(recurringHref);
+          }}
+        />
+      </BottomSheet>
     </View>
   );
 }

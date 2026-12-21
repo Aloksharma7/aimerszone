@@ -1,16 +1,18 @@
-import { API_BASE_URL } from "@/constants/config";
+import { API_BASE_URL } from '@/constants/config';
 
 /**
- * The backend's PublicAssetUrl / MediaLinkService return origin-relative
- * paths (e.g. "/storage/thumb.jpg" or "/media/xyz?signature=...") meant to be
- * resolved against whatever host actually served them — the web app does
- * that via a Next.js rewrite, but Laravel serves both routes directly on its
- * own origin too, so the mobile app just needs to prefix API_BASE_URL.
- * Already-absolute URLs (a pasted external thumbnail, a CDN link) pass
- * through unchanged, matching the backend's own passthrough behavior.
+ * The media-URL-prefixing fix — API-CONTRACT.md's "read this before
+ * rendering any image/link" section. Every media/thumbnail/avatar/signed
+ * URL the backend returns is origin-relative (`/storage/...`,
+ * `/media/...?signature=...`), which is correct for the web app (proxied
+ * through Next.js on the browser's own origin) but meaningless to a mobile
+ * app with no "current origin." Every place a URL like this is rendered
+ * (`<Image source={{ uri }} />`, `Linking.openURL()`, a download call) MUST
+ * pass it through this function first. Already-absolute URLs pass through
+ * unchanged.
  */
-export function resolveAssetUrl(path: string | null | undefined): string | null {
-  if (!path) return null;
-  if (/^https?:\/\//i.test(path)) return path;
-  return `${API_BASE_URL}${path}`;
+export function resolveAssetUrl(path: string | null | undefined): string | undefined {
+  if (!path) return undefined;
+  if (/^https?:\/\//i.test(path) || path.startsWith('data:')) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
 }

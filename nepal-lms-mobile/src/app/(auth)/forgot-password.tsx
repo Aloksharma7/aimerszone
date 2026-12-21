@@ -1,102 +1,104 @@
-import { Feather } from "@expo/vector-icons";
-import { StatusBar } from "expo-status-bar";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AuthHero } from "@/components/auth-hero";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { requestPasswordReset } from "@/lib/auth/api";
+import { AuthHero } from '@/components/account/auth-hero';
+import { Button } from '@/components/ui/button';
+import { InputField } from '@/components/ui/input';
+import { AppText } from '@/components/ui/text';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import { requestPasswordReset } from '@/lib/auth/api';
 
+const schema = z.object({ identifier: z.string().min(1, 'Enter your email, mobile, or student code') });
+type FormValues = z.infer<typeof schema>;
+
+/**
+ * DESIGN-SYSTEM.md §5.1 lists this alongside login/register as one of the
+ * three auth screens that get the full-logo `AuthHero` brand moment — it
+ * previously used a one-off `DetailAppBar` instead and skipped the logo
+ * entirely, which both broke that brand rule and made this screen look like
+ * a different app section from its two siblings. Now matches their exact
+ * shape (centered `AuthHero` + form + a text link back), just with
+ * different copy and a "Back to sign in" link instead of "Create account".
+ */
 export default function ForgotPasswordScreen() {
   const router = useRouter();
-  const [identifier, setIdentifier] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  async function submit() {
-    setError(null);
+  const {
+    control,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { identifier: '' } });
+
+  const onSubmit = handleSubmit(async (values) => {
     setSubmitting(true);
+    setFormError(null);
     try {
-      const message = await requestPasswordReset(identifier.trim());
-      setNotice(message);
-    } catch (err) {
-      setError(isNormalizedApiError(err) ? err.message : "Something went wrong. Try again.");
+      // Same message is always returned whether or not the address
+      // matched, by design (API-CONTRACT.md) — never branch UI on it.
+      const response = await requestPasswordReset(values.identifier);
+      setSent(response.message);
+    } catch (error) {
+      setFormError((error as NormalizedApiError).message);
     } finally {
       setSubmitting(false);
     }
-  }
+  });
 
   return (
-    <SafeAreaView className="flex-1 bg-canvas" edges={["bottom"]}>
-      <StatusBar style="light" />
-      <AuthHero title="Aimers Zone" subtitle="We'll help you get back in." showBack />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
+        <View className="px-5 py-10">
+          <AuthHero title="Reset your password" subtitle="Enter your account details and we'll send you a reset link." />
 
-      <KeyboardAwareScrollView
-        className="flex-1"
-        contentContainerClassName="flex-grow px-6 pb-10"
-        bottomOffset={24}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View className="-mt-8 gap-5 rounded-3xl bg-white p-6 shadow-lg">
-          <View>
-            <Text className="text-xl font-bold text-slate-950">Reset your password</Text>
-            <Text className="mt-1 text-sm leading-5 text-slate-500">
-              Enter your phone number or email. If recovery is available, instructions will be sent.
-            </Text>
-          </View>
-
-          {notice ? (
-            <View className="gap-4">
-              <View className="rounded-xl bg-success-100 p-4">
-                <Text className="text-sm text-success-700">{notice}</Text>
-              </View>
-              <Pressable onPress={() => router.back()} className="h-12 items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800">
-                <Text className="text-base font-bold text-white">Back to sign in</Text>
-              </Pressable>
-            </View>
+          {sent ? (
+            <AppText variant="body" className="text-center">
+              {sent}
+            </AppText>
           ) : (
-            <View className="gap-4">
-              <View>
-                <Text className="mb-1.5 text-sm font-semibold text-slate-700">Phone number or email</Text>
-                <View className="h-12 flex-row items-center rounded-xl border border-slate-200 bg-white px-3.5">
-                  <Feather name="user" size={17} color="#94a3b8" style={{ marginRight: 8 }} />
-                  <TextInput
-                    value={identifier}
-                    onChangeText={setIdentifier}
+            <>
+              <Controller
+                control={control}
+                name="identifier"
+                render={({ field }) => (
+                  <InputField
+                    label="Email, mobile, or student code"
                     autoCapitalize="none"
-                    keyboardType="email-address"
-                    placeholderTextColor="#94a3b8"
-                    className="flex-1 text-base text-slate-900"
-                    editable={!submitting}
+                    value={field.value}
+                    onChangeText={field.onChange}
+                    onBlur={field.onBlur}
+                    error={errors.identifier?.message}
+                    containerClassName="mb-2"
                   />
-                </View>
-              </View>
-
-              {error ? (
-                <View className="rounded-xl bg-danger-100 p-3">
-                  <Text className="text-sm text-danger-700">{error}</Text>
-                </View>
+                )}
+              />
+              {formError ? (
+                <AppText variant="caption" className="mb-4 text-danger-700 dark:text-danger-500">
+                  {formError}
+                </AppText>
               ) : null}
-
-              <Pressable
-                onPress={submit}
-                disabled={submitting || identifier.trim().length < 3}
-                className="mt-1 h-12 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-              >
-                {submitting ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Send recovery instructions</Text>}
-              </Pressable>
-
-              <Pressable onPress={() => router.back()} className="h-11 items-center justify-center">
-                <Text className="text-sm font-semibold text-slate-600">Back to sign in</Text>
-              </Pressable>
-            </View>
+              <Button label="Send reset link" onPress={onSubmit} loading={submitting} className="mt-4" />
+            </>
           )}
+
+          <View className="mt-6 flex-row justify-center">
+            <AppText variant="body" className="text-text-secondary">
+              Remembered it?{' '}
+            </AppText>
+            <Pressable onPress={() => router.back()}>
+              <AppText variant="body-emphasis" className="text-accent-600">
+                Back to sign in
+              </AppText>
+            </Pressable>
+          </View>
         </View>
-      </KeyboardAwareScrollView>
-    </SafeAreaView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

@@ -1,164 +1,225 @@
-import { zodResolver } from "@hookform/resolvers/zod";
-import { StatusBar } from "expo-status-bar";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { useForm } from "react-hook-form";
-import { Pressable, Text, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import Animated, { FadeInUp } from "react-native-reanimated";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { z } from "zod";
+import { Feather } from '@expo/vector-icons';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Link, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AuthButton } from "@/components/auth-button";
-import { AuthHero } from "@/components/auth-hero";
-import { Checkbox } from "@/components/checkbox";
-import { FormField } from "@/components/form-field";
-import { PasswordStrength } from "@/components/password-strength";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { registerStudent } from "@/lib/auth/api";
-import { preferredPortalHome } from "@/lib/auth/roles";
-import { useSessionStore } from "@/lib/auth/session-store";
+import { AuthHero } from '@/components/account/auth-hero';
+import { Button } from '@/components/ui/button';
+import { InputField } from '@/components/ui/input';
+import { AppText } from '@/components/ui/text';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import { registerStudent } from '@/lib/auth/api';
+import { useSessionStore } from '@/lib/auth/session-store';
 
 const schema = z
   .object({
-    name: z.string().min(2, "Enter your full name."),
-    mobile: z.string().min(7, "Enter a valid mobile number."),
-    email: z.string().email("Enter a valid email address.").optional().or(z.literal("")),
-    password: z.string().min(8, "At least 8 characters."),
+    name: z.string().min(2, 'Enter your full name'),
+    mobile: z.string().min(6, 'Enter a valid mobile number'),
+    email: z.string().email('Enter a valid email').optional().or(z.literal('')),
+    password: z.string().min(8, 'At least 8 characters'),
     passwordConfirmation: z.string(),
+    termsAccepted: z.literal(true, 'You must accept the terms to continue'),
+    recordingPolicyAcknowledged: z.boolean(),
   })
-  .refine((values) => values.password === values.passwordConfirmation, {
-    message: "Passwords do not match.",
-    path: ["passwordConfirmation"],
+  .refine((data) => data.password === data.passwordConfirmation, {
+    message: 'Passwords do not match',
+    path: ['passwordConfirmation'],
   });
 
 type FormValues = z.infer<typeof schema>;
 
+function Checkbox({ checked, onToggle, label }: { checked: boolean; onToggle: () => void; label: string }) {
+  return (
+    <Pressable onPress={onToggle} className="mb-3 flex-row items-start">
+      <View
+        className={`mr-3 mt-0.5 h-5 w-5 items-center justify-center rounded-xs border-[1.5px] ${
+          checked ? 'border-accent-600 bg-accent-600' : 'border-border-strong bg-surface'
+        }`}
+      >
+        {checked ? <Feather name="check" size={13} color="#FFFFFF" /> : null}
+      </View>
+      <AppText variant="caption" className="flex-1 text-text-secondary">
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 export default function RegisterScreen() {
   const router = useRouter();
-  const signIn = useSessionStore((state) => state.signIn);
-  const [serverError, setServerError] = useState<string | null>(null);
+  const applySignIn = useSessionStore((state) => state.applySignIn);
+  const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [recordingPolicyAcknowledged, setRecordingPolicyAcknowledged] = useState(false);
 
   const {
     control,
     handleSubmit,
-    watch,
     formState: { errors },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { name: "", mobile: "", email: "", password: "", passwordConfirmation: "" },
+    defaultValues: {
+      name: '',
+      mobile: '',
+      email: '',
+      password: '',
+      passwordConfirmation: '',
+      termsAccepted: false as unknown as true,
+      recordingPolicyAcknowledged: false,
+    },
   });
-  const password = watch("password");
 
-  async function onSubmit(values: FormValues) {
-    setServerError(null);
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
     setSubmitting(true);
     try {
-      const result = await registerStudent({
+      const response = await registerStudent({
         name: values.name,
         mobile: values.mobile,
-        email: values.email || undefined,
+        email: values.email || null,
         password: values.password,
-        passwordConfirmation: values.passwordConfirmation,
-        preferredLanguage: "en",
-        recordingPolicyAcknowledged,
+        password_confirmation: values.passwordConfirmation,
+        preferred_language: 'en',
+        terms_accepted: true,
+        recording_policy_acknowledged: values.recordingPolicyAcknowledged,
       });
-      if (result.status === "requires_unsupported_action") {
-        setServerError(result.message);
+      const { token, ...sessionInfo } = response.data;
+      if (!token) {
+        setFormError(sessionInfo.message ?? 'Account created — please sign in.');
+        router.replace('/(auth)/login');
         return;
       }
-      await signIn(result.token, result.user);
-      router.replace(preferredPortalHome(result.user));
+      await applySignIn(token, sessionInfo);
     } catch (error) {
-      setServerError(isNormalizedApiError(error) ? error.message : "Something went wrong. Try again.");
+      setFormError((error as NormalizedApiError).message);
     } finally {
       setSubmitting(false);
     }
-  }
+  });
 
   return (
-    <SafeAreaView className="flex-1 bg-canvas" edges={["bottom"]}>
-      <StatusBar style="light" />
-      <AuthHero title="Aimers Zone" subtitle="Create an account to start learning." />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <ScrollView contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled">
+        <View className="px-5 py-10">
+          <AuthHero title="Create your account" subtitle="Join Aimers Zone to start learning." />
 
-      <KeyboardAwareScrollView
-        className="flex-1"
-        contentContainerClassName="flex-grow items-center px-6 pb-10"
-        bottomOffset={24}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View className="w-full md:max-w-[440px]">
-          <Animated.View entering={FadeInUp.duration(380).delay(80)} className="-mt-4 gap-7 rounded-3xl bg-white p-6 shadow-xl shadow-brand-950/10">
-            <View>
-              <Text className="text-xl font-bold text-slate-950">Create your account</Text>
-              <Text className="mt-1 text-sm leading-5 text-slate-500">Use a mobile number you can access. Email is optional.</Text>
-            </View>
-
-            <View className="gap-4">
-              <FormField control={control} name="name" label="Full name" leadingIcon="user" error={errors.name?.message} autoComplete="name" editable={!submitting} />
-              <FormField
-                control={control}
-                name="mobile"
+          <Controller
+            control={control}
+            name="name"
+            render={({ field }) => (
+              <InputField label="Full name" value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} error={errors.name?.message} containerClassName="mb-4" />
+            )}
+          />
+          <Controller
+            control={control}
+            name="mobile"
+            render={({ field }) => (
+              <InputField
                 label="Mobile number"
-                leadingIcon="phone"
-                error={errors.mobile?.message}
                 keyboardType="phone-pad"
-                autoComplete="tel"
-                editable={!submitting}
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.mobile?.message}
+                containerClassName="mb-4"
               />
-              <FormField
-                control={control}
-                name="email"
+            )}
+          />
+          <Controller
+            control={control}
+            name="email"
+            render={({ field }) => (
+              <InputField
                 label="Email (optional)"
-                leadingIcon="mail"
-                error={errors.email?.message}
                 autoCapitalize="none"
                 keyboardType="email-address"
-                autoComplete="email"
-                editable={!submitting}
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.email?.message}
+                containerClassName="mb-4"
               />
-              <View className="gap-2">
-                <FormField control={control} name="password" label="Password" leadingIcon="lock" error={errors.password?.message} secureTextEntry editable={!submitting} />
-                <PasswordStrength password={password} />
-              </View>
-              <FormField
-                control={control}
-                name="passwordConfirmation"
-                label="Confirm password"
-                leadingIcon="lock"
-                error={errors.passwordConfirmation?.message}
+            )}
+          />
+          <Controller
+            control={control}
+            name="password"
+            render={({ field }) => (
+              <InputField
+                label="Password"
                 secureTextEntry
-                editable={!submitting}
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.password?.message}
+                containerClassName="mb-4"
               />
+            )}
+          />
+          <Controller
+            control={control}
+            name="passwordConfirmation"
+            render={({ field }) => (
+              <InputField
+                label="Confirm password"
+                secureTextEntry
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.passwordConfirmation?.message}
+                containerClassName="mb-5"
+              />
+            )}
+          />
 
+          <Controller
+            control={control}
+            name="termsAccepted"
+            render={({ field }) => (
+              <Checkbox checked={field.value === true} onToggle={() => field.onChange(!field.value)} label="I accept the Terms of Service and Privacy Policy." />
+            )}
+          />
+          {errors.termsAccepted ? (
+            <AppText variant="caption" className="-mt-2 mb-2 text-danger-700 dark:text-danger-500">
+              {errors.termsAccepted.message}
+            </AppText>
+          ) : null}
+          <Controller
+            control={control}
+            name="recordingPolicyAcknowledged"
+            render={({ field }) => (
               <Checkbox
-                checked={recordingPolicyAcknowledged}
-                onToggle={() => setRecordingPolicyAcknowledged((value) => !value)}
-                label="I have read the Recording Policy"
+                checked={field.value}
+                onToggle={() => field.onChange(!field.value)}
+                label="I understand live classes may be recorded for my own review."
               />
-              <Text className="text-xs leading-5 text-slate-500">
-                By creating an account you agree to the institution&apos;s Terms and Privacy Notice.
-              </Text>
+            )}
+          />
 
-              {serverError ? (
-                <Animated.View entering={FadeInUp.duration(220)} className="flex-row items-center gap-2 rounded-xl bg-danger-100 p-3">
-                  <Text className="flex-1 text-sm text-danger-700">{serverError}</Text>
-                </Animated.View>
-              ) : null}
+          {formError ? (
+            <AppText variant="caption" className="mb-4 mt-2 text-danger-700 dark:text-danger-500">
+              {formError}
+            </AppText>
+          ) : null}
 
-              <AuthButton label="Create account" loadingLabel="Creating account…" loading={submitting} onPress={handleSubmit(onSubmit)} />
-            </View>
-          </Animated.View>
+          <Button label="Create account" onPress={onSubmit} loading={submitting} className="mt-2" />
 
-          <Pressable onPress={() => router.back()} hitSlop={8} className="mt-6 h-11 items-center justify-center">
-            <Text className="text-sm font-semibold text-slate-600">
-              Already have an account? <Text className="font-bold text-brand-700">Sign in</Text>
-            </Text>
-          </Pressable>
+          <View className="mt-6 flex-row justify-center">
+            <AppText variant="body" className="text-text-secondary">
+              Already have an account?{' '}
+            </AppText>
+            <Link href="/(auth)/login" asChild>
+              <Pressable>
+                <AppText variant="body-emphasis" className="text-accent-600">
+                  Sign in
+                </AppText>
+              </Pressable>
+            </Link>
+          </View>
         </View>
-      </KeyboardAwareScrollView>
-    </SafeAreaView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

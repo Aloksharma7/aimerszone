@@ -1,80 +1,108 @@
-import { API_BASE_URL } from "@/constants/config";
-import { getSessionToken, useSessionStore } from "@/lib/auth/session-store";
-import type { ApiErrorPayload, NormalizedApiError } from "@/lib/api/contracts";
+import { API_V1_URL } from '@/constants/config';
 
-type RequestOptions = Omit<RequestInit, "body"> & {
-  body?: unknown;
-  /** Skip the Authorization header — only /auth/login and /auth/register need this. */
-  skipAuth?: boolean;
-};
+import type { ApiErrorPayload, NormalizedApiError } from './contracts';
 
-/**
- * A 401 here means the token is gone (expired, revoked from another device,
- * or the account was suspended) — not that this one request failed for its
- * own reason. Clearing the session is what lets the navigation guard in
- * app/_layout.tsx redirect to login on the very next render, instead of
- * every screen having to notice and handle it individually.
- */
-async function handleUnauthorized(): Promise<void> {
-  await useSessionStore.getState().signOut();
+// `session-store.ts` imports `apiFetch` from this file (login/hydrate need
+// it), and this file needs the store's token + `signOut()`. A top-level
+// `import { useSessionStore } from '@/lib/auth/session-store'` here would
+// create a require cycle (already flagged by Metro's own warning) where
+// whichever module finishes evaluating second can observe the other's
+// exports as partially initialized — in practice this showed up as
+// screens and `apiFetch` disagreeing about session status, which sent
+// Expo Router's redirect effects into a fight and crashed with "Maximum
+// update depth exceeded". A lazy `require()` inside the function bodies
+// below defers resolution to call-time, after both modules have finished
+// loading, which breaks the cycle without restructuring either file.
+function getSessionStore(): typeof import('@/lib/auth/session-store').useSessionStore {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- deliberate lazy require, see comment above
+  return require('@/lib/auth/session-store').useSessionStore;
 }
 
-function normalizeError(status: number, payload: ApiErrorPayload | null): NormalizedApiError {
+export type ApiFetchOptions = {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** JSON-serializable body, or a `FormData` instance for multipart uploads. */
+  body?: unknown;
+  /**
+   * Skip attaching the Bearer token. Per CODING-STANDARDS.md, only
+   * `/auth/mobile-login`, `/auth/register`, `/auth/forgot-password`,
+   * `/auth/reset-password`, and the public catalogue endpoints should ever
+   * pass this.
+   */
+  skipAuth?: boolean;
+  signal?: AbortSignal;
+};
+
+/** Exported for unit testing — CODING-STANDARDS.md flags this exact contract as high-value to cover, see __tests__/client.test.ts. */
+export function normalizeErrorPayload(status: number, payload: unknown): NormalizedApiError {
+  const parsed = (payload ?? {}) as Partial<ApiErrorPayload>;
   return {
     status,
-    code: payload?.code ?? "unknown_error",
-    message: payload?.message ?? "The request could not be completed.",
-    requestId: payload?.request_id,
-    validation: payload?.errors,
+    code: parsed.code ?? (status === 0 ? 'network_error' : 'unknown_error'),
+    message: parsed.message ?? 'Something went wrong. Please try again.',
+    requestId: parsed.request_id,
+    validation: parsed.errors,
     retryable: status >= 500 || status === 0,
   };
 }
 
-export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { body, skipAuth, headers, ...rest } = options;
-  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
-
-  const finalHeaders: Record<string, string> = {
-    Accept: "application/json",
-    ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(headers as Record<string, string> | undefined),
+export function normalizeNetworkFailure(): NormalizedApiError {
+  return {
+    status: 0,
+    code: 'network_error',
+    message: 'Unable to reach the server. Check your connection and try again.',
+    retryable: true,
   };
+}
 
-  if (!skipAuth) {
-    const token = getSessionToken();
-    if (token) finalHeaders.Authorization = `Bearer ${token}`;
+/**
+ * The one wrapper every request goes through — see CODING-STANDARDS.md's
+ * "API client design pattern" section. No ad hoc `fetch()` calls anywhere
+ * else in the app.
+ *
+ * `path` is relative to `/api/v1` (e.g. `/auth/me`, `/student/dashboard`).
+ */
+export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (!isFormData && options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (!options.skipAuth) {
+    const token = getSessionStore().getState().token;
+    if (token) headers.Authorization = `Bearer ${token}`;
   }
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...rest,
-      headers: finalHeaders,
-      body: isFormData ? (body as FormData) : body !== undefined ? JSON.stringify(body) : undefined,
+    response = await fetch(`${API_V1_URL}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: isFormData ? (options.body as FormData) : options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: options.signal,
     });
   } catch {
-    // Network failure (offline, DNS, timeout) never reached the server at all.
-    throw normalizeError(0, { message: "Could not reach the server. Check your connection." });
+    // Never reached the server at all (offline, DNS failure, timeout).
+    throw normalizeNetworkFailure();
   }
 
-  const text = await response.text();
-  const json = text ? JSON.parse(text) : null;
+  let json: unknown = null;
+  try {
+    json = await response.json();
+  } catch {
+    json = null;
+  }
 
   if (!response.ok) {
-    if (response.status === 401 && !skipAuth) await handleUnauthorized();
-    throw normalizeError(response.status, json as ApiErrorPayload | null);
+    const error = normalizeErrorPayload(response.status, json);
+    // The ONLY place a 401 is handled — no individual screen/hook should
+    // special-case it. The relevant portal layout's useRequirePortalRole()
+    // guard reacts to the resulting status change and redirects to /login.
+    if (response.status === 401 && !options.skipAuth) {
+      getSessionStore().getState().signOut();
+    }
+    throw error;
   }
 
   return json as T;
 }
-
-export const api = {
-  get: <T>(path: string, options?: RequestOptions) => apiFetch<T>(path, { ...options, method: "GET" }),
-  post: <T>(path: string, body?: unknown, options?: RequestOptions) =>
-    apiFetch<T>(path, { ...options, method: "POST", body }),
-  patch: <T>(path: string, body?: unknown, options?: RequestOptions) =>
-    apiFetch<T>(path, { ...options, method: "PATCH", body }),
-  put: <T>(path: string, body?: unknown, options?: RequestOptions) =>
-    apiFetch<T>(path, { ...options, method: "PUT", body }),
-  delete: <T>(path: string, options?: RequestOptions) => apiFetch<T>(path, { ...options, method: "DELETE" }),
-};

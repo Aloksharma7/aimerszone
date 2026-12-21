@@ -1,144 +1,297 @@
-import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { Controller, useForm } from "react-hook-form";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { z } from "zod";
+import { zodResolver } from '@hookform/resolvers/zod';
+import * as Clipboard from 'expo-clipboard';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AppScreen } from "@/components/app-screen";
-import { FormField } from "@/components/form-field";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { createStaffStudent } from "@/lib/data/staff";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { SelectableChip } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { InputField } from '@/components/ui/input';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { useCreateStaffStudentMutation } from '@/hooks/use-staff-students';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { StaffStudentCreateResult } from '@/types/lms';
 
 const schema = z.object({
-  name: z.string().min(3, "Enter the student's full name."),
-  mobile: z.string().min(7, "Enter a valid mobile number."),
-  email: z.string().email("Enter a valid email.").or(z.literal("")),
-  passwordSetupMethod: z.enum(["link", "temporary"]),
+  name: z.string().trim().min(3, 'At least 3 characters').max(120, 'Keep this under 120 characters'),
+  mobile: z
+    .string()
+    .trim()
+    .min(7, 'Enter a valid mobile number')
+    .max(20, 'Keep this under 20 characters')
+    .regex(/^\+?[0-9\s-]+$/, 'Digits only (spaces, - and a leading + are okay)'),
+  email: z.union([z.literal(''), z.string().trim().email('Enter a valid email')]),
+  preferredLanguage: z.enum(['en', 'ne']),
+  passwordSetupMethod: z.enum(['link', 'temporary']),
+  inquiry: z.string().trim().max(255, 'Keep this under 255 characters').optional(),
+  internalNote: z.string().trim().max(1000, 'Keep this under 1,000 characters').optional(),
 });
 
 type FormValues = z.infer<typeof schema>;
 
-export default function NewStudentScreen() {
+/** Maps the backend's snake_case validation field names back onto this form's fields. */
+const SERVER_FIELD_MAP: Record<string, keyof FormValues> = {
+  name: 'name',
+  mobile: 'mobile',
+  email: 'email',
+  preferred_language: 'preferredLanguage',
+  password_setup_method: 'passwordSetupMethod',
+  inquiry: 'inquiry',
+  internal_note: 'internalNote',
+};
+
+function SuccessCard({ result, onDone }: { result: StaffStudentCreateResult; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    if (!result.temporaryPassword) return;
+    await Clipboard.setStringAsync(result.temporaryPassword);
+    setCopied(true);
+    showToast('Temporary password copied.', 'success');
+  }
+
+  return (
+    <View className="flex-1 px-5 pt-6" style={{ gap: 16 }}>
+      <Card variant="hero">
+        <AppText variant="overline">Student created</AppText>
+        <AppText variant="heading-sm" className="mt-1">
+          {result.studentCode ?? 'Account ready'}
+        </AppText>
+
+        {result.temporaryPassword ? (
+          <>
+            <AppText variant="body" className="mt-4 text-text-secondary">
+              One-time temporary password — read this to the student now. It cannot be shown again once you leave this screen.
+            </AppText>
+            <View className="mt-3 flex-row items-center justify-between rounded-md border border-border-strong bg-surface-sunken px-4 py-3">
+              <AppText variant="heading-sm" numeric selectable>
+                {result.temporaryPassword}
+              </AppText>
+              <Button label={copied ? 'Copied' : 'Copy'} onPress={handleCopy} variant="secondary" fullWidth={false} />
+            </View>
+          </>
+        ) : (
+          <AppText variant="body" className="mt-4 text-text-secondary">
+            A password-setup link was emailed to the student.
+          </AppText>
+        )}
+      </Card>
+      <Button label="Done" onPress={onDone} />
+    </View>
+  );
+}
+
+/**
+ * New student — `POST /staff/students` (`Staff\StudentController::store()`).
+ * `password_setup_method: temporary` returns a one-time password the
+ * backend never stores or re-serves; `SuccessCard` above is the only place
+ * it's ever shown, so the form hands off to it instead of just toasting and
+ * going back like every other create-flow in this app.
+ */
+export default function NewStaffStudentScreen() {
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ id: string; studentCode: string | null; temporaryPassword: string | null } | null>(null);
+  const createStudent = useCreateStaffStudentMutation();
+  const [formError, setFormError] = useState<string | null>(null);
+  const [result, setResult] = useState<StaffStudentCreateResult | null>(null);
 
   const {
     control,
     handleSubmit,
-    formState: { errors, isSubmitting },
+    setError,
+    formState: { errors },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { name: "", mobile: "", email: "", passwordSetupMethod: "link" },
-  });
-
-  const create = useMutation({
-    mutationFn: (values: FormValues) =>
-      createStaffStudent({ name: values.name, mobile: values.mobile, email: values.email || undefined, passwordSetupMethod: values.passwordSetupMethod }),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ["staff", "students"] });
-      setCreated(result);
+    defaultValues: {
+      name: '',
+      mobile: '',
+      email: '',
+      preferredLanguage: 'en',
+      passwordSetupMethod: 'link',
+      inquiry: '',
+      internalNote: '',
     },
-    onError: (error) => setServerError(isNormalizedApiError(error) ? error.message : "Could not create this student."),
   });
 
-  if (created) {
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
+    try {
+      const created = await createStudent.mutateAsync({
+        name: values.name,
+        mobile: values.mobile,
+        email: values.email || undefined,
+        preferredLanguage: values.preferredLanguage,
+        passwordSetupMethod: values.passwordSetupMethod,
+        inquiry: values.inquiry,
+        internalNote: values.internalNote,
+      });
+      setResult(created);
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) setError(formField, { message: messages[0] });
+        }
+        return;
+      }
+      setFormError(apiError.message);
+    }
+  });
+
+  if (result) {
     return (
-      <AppScreen edges={["bottom"]}>
-        <View className="flex-1 gap-4 px-6 py-6">
-          <View className="items-center rounded-2xl bg-brand-900 p-6">
-            <Text className="text-lg font-bold text-white">Student created</Text>
-            {created.studentCode ? <Text className="mt-1 text-sm text-brand-100">Code: {created.studentCode}</Text> : null}
-          </View>
-          {created.temporaryPassword ? (
-            <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-              <Text className="text-xs text-slate-500">Temporary password — read this to the student now, it will not be shown again.</Text>
-              <Text selectable className="mt-2 text-center font-mono text-lg text-slate-900">
-                {created.temporaryPassword}
-              </Text>
-            </View>
-          ) : (
-            <Text className="text-sm text-slate-600">A password setup link was sent to the student&apos;s email.</Text>
-          )}
-          <Pressable
-            onPress={() => router.replace({ pathname: "/(staff)/students/enroll", params: { studentId: created.id } })}
-            className="h-12 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800"
-          >
-            <Text className="text-base font-bold text-white">Enroll this student now</Text>
-          </Pressable>
-          <Pressable onPress={() => router.back()} className="h-12 flex-row items-center justify-center rounded-xl border border-slate-300 active:bg-slate-100">
-            <Text className="text-base font-bold text-slate-700">Done</Text>
-          </Pressable>
-        </View>
-      </AppScreen>
+      <View className="flex-1 bg-background">
+        <DetailAppBar title="Student created" />
+        <SuccessCard
+          result={result}
+          onDone={() => {
+            const studentId = result.id;
+            router.replace(`/(staff)/students/${studentId}` as never);
+          }}
+        />
+      </View>
     );
   }
 
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAwareScrollView className="flex-1" contentContainerClassName="flex-grow gap-4 px-6 py-6" bottomOffset={24} keyboardShouldPersistTaps="handled">
-        <FormField control={control} name="name" label="Full name" error={errors.name?.message} editable={!create.isPending} />
-        <FormField control={control} name="mobile" label="Mobile number" error={errors.mobile?.message} keyboardType="phone-pad" editable={!create.isPending} />
-        <FormField
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <DetailAppBar title="New student" onBack={() => router.back()} />
+      <ScrollView className="flex-1" contentContainerStyle={{ padding: 20, gap: 20 }} keyboardShouldPersistTaps="handled">
+        <Controller
+          control={control}
+          name="name"
+          render={({ field }) => (
+            <InputField
+              label="Full name"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.name?.message}
+              maxLength={120}
+              placeholder="e.g. Sita Sharma"
+            />
+          )}
+        />
+
+        <Controller
+          control={control}
+          name="mobile"
+          render={({ field }) => (
+            <InputField
+              label="Mobile"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.mobile?.message}
+              keyboardType="phone-pad"
+              maxLength={20}
+              placeholder="98XXXXXXXX"
+            />
+          )}
+        />
+
+        <Controller
           control={control}
           name="email"
-          label="Email (optional)"
-          error={errors.email?.message}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          editable={!create.isPending}
+          render={({ field }) => (
+            <InputField
+              label="Email (optional)"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.email?.message}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              placeholder="name@example.com"
+            />
+          )}
         />
 
         <View>
-          <Text className="mb-1.5 text-sm font-semibold text-slate-700">Password setup</Text>
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Preferred language
+          </AppText>
           <Controller
             control={control}
-            name="passwordSetupMethod"
-            render={({ field: { onChange, value } }) => (
-              <View className="flex-row gap-2">
-                {(
-                  [
-                    { value: "link" as const, label: "Email reset link" },
-                    { value: "temporary" as const, label: "Temporary password" },
-                  ]
-                ).map((option) => {
-                  const selected = value === option.value;
-                  return (
-                    <Pressable
-                      key={option.value}
-                      onPress={() => onChange(option.value)}
-                      className={`flex-1 rounded-xl border px-3 py-3 ${selected ? "border-brand-700 bg-brand-700" : "border-slate-300 bg-white"}`}
-                    >
-                      <Text className={`text-center text-sm font-medium ${selected ? "text-white" : "text-slate-700"}`}>{option.label}</Text>
-                    </Pressable>
-                  );
-                })}
+            name="preferredLanguage"
+            render={({ field }) => (
+              <View className="flex-row" style={{ gap: 8 }}>
+                <SelectableChip label="English" selected={field.value === 'en'} onPress={() => field.onChange('en')} />
+                <SelectableChip label="नेपाली" selected={field.value === 'ne'} onPress={() => field.onChange('ne')} />
               </View>
             )}
           />
         </View>
 
-        {serverError ? (
-          <View className="rounded-xl bg-danger-100 p-3">
-            <Text className="text-sm text-danger-700">{serverError}</Text>
-          </View>
+        <View>
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Password setup
+          </AppText>
+          <Controller
+            control={control}
+            name="passwordSetupMethod"
+            render={({ field }) => (
+              <View style={{ gap: 8 }}>
+                <SelectableChip label="Email a reset link" selected={field.value === 'link'} onPress={() => field.onChange('link')} />
+                <SelectableChip
+                  label="Show a temporary password now"
+                  selected={field.value === 'temporary'}
+                  onPress={() => field.onChange('temporary')}
+                />
+              </View>
+            )}
+          />
+          <AppText variant="caption" className="mt-2 text-text-secondary">
+            Either way, the student is required to choose their own password at first sign-in.
+          </AppText>
+        </View>
+
+        <Controller
+          control={control}
+          name="inquiry"
+          render={({ field }) => (
+            <InputField
+              label="What are they interested in? (optional)"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.inquiry?.message}
+              maxLength={255}
+              placeholder="e.g. Spoken English batch"
+            />
+          )}
+        />
+
+        <Controller
+          control={control}
+          name="internalNote"
+          render={({ field }) => (
+            <InputField
+              label="Internal note (optional)"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.internalNote?.message}
+              multiline
+              maxLength={1000}
+              placeholder="Not visible to the student"
+            />
+          )}
+        />
+
+        {formError ? (
+          <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
         ) : null}
 
-        <Pressable
-          onPress={handleSubmit((values) => {
-            setServerError(null);
-            create.mutate(values);
-          })}
-          disabled={isSubmitting || create.isPending}
-          className="mt-2 h-12 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-        >
-          {create.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Create student</Text>}
-        </Pressable>
-      </KeyboardAwareScrollView>
-    </AppScreen>
+        <Button label="Create student" onPress={onSubmit} loading={createStudent.isPending} />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

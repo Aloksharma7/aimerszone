@@ -1,1 +1,1 @@
-export { default } from "@/components/account/active-sessions-screen";
+export { ActiveSessionsScreen as default } from '@/components/account/sessions-screen';

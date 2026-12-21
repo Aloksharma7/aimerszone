@@ -1,58 +1,58 @@
-/** Mirrors nepal-lms-frontend/src/lib/data/format.ts so dates read identically on both apps. */
+/** Date/duration/file-size formatting helpers shared across screens. */
 
-const nptDateTime = new Intl.DateTimeFormat("en-NP", {
-  timeZone: "Asia/Kathmandu",
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-const nptDate = new Intl.DateTimeFormat("en-NP", {
-  timeZone: "Asia/Kathmandu",
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
-
-const nptTime = new Intl.DateTimeFormat("en-NP", {
-  timeZone: "Asia/Kathmandu",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-export function formatDate(value: string | null | undefined, fallback = "Not set"): string {
-  if (!value) return fallback;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : nptDate.format(date);
+export function formatDate(iso: string | null | undefined, options?: Intl.DateTimeFormatOptions): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-US', options ?? { month: 'short', day: 'numeric', year: 'numeric' }).format(date);
 }
 
-export function formatDateTime(value: string | null | undefined, fallback = "Not set"): string {
-  if (!value) return fallback;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : nptDateTime.format(date);
+export function formatTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
-export function formatTimeRange(startsAt: string, endsAt: string): string {
-  const start = new Date(startsAt);
-  const end = new Date(endsAt);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return `${startsAt}–${endsAt}`;
-  return `${nptTime.format(start)}–${nptTime.format(end)}`;
+/** "Starts in 12 min" / "Started 3 min ago" style relative strings for live/soon class cards. */
+export function formatRelativeToNow(iso: string): string {
+  const target = new Date(iso).getTime();
+  const diffMs = target - Date.now();
+  const diffMin = Math.round(diffMs / 60000);
+  if (Math.abs(diffMin) < 1) return 'Now';
+  if (diffMin > 0) {
+    if (diffMin < 60) return `Starts in ${diffMin} min`;
+    const hours = Math.round(diffMin / 60);
+    return `Starts in ${hours} hr${hours === 1 ? '' : 's'}`;
+  }
+  const pastMin = Math.abs(diffMin);
+  if (pastMin < 60) return `Started ${pastMin} min ago`;
+  const hours = Math.round(pastMin / 60);
+  return `Started ${hours} hr${hours === 1 ? '' : 's'} ago`;
 }
 
-export function formatDuration(seconds: number | null | undefined): string {
-  if (!seconds || seconds < 1) return "—";
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
-  if (hours > 0) return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
+export function formatDurationSeconds(totalSeconds: number | null | undefined): string {
+  if (!totalSeconds || totalSeconds <= 0) return '—';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.round((totalSeconds % 3600) / 60);
+  if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
 }
 
 export function formatFileSize(bytes: number | null | undefined): string {
-  if (!bytes || bytes < 1) return "—";
-  const units = ["B", "KB", "MB", "GB"];
-  const power = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const value = bytes / 1024 ** power;
-  return `${value >= 10 || power === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[power]}`;
+  if (!bytes || bytes <= 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+/** Money amounts always render with the app's tabular-numeral rule (DESIGN-SYSTEM.md §3.1) at the call site's <AppText>; this just formats the digits. */
+export function formatNpr(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined) return '—';
+  return `Rs. ${amount.toLocaleString('en-US')}`;
 }

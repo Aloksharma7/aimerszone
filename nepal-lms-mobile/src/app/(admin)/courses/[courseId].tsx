@@ -1,222 +1,270 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, View } from "react-native";
-import { Image } from "expo-image";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { File, Paths } from 'expo-file-system';
+import * as ImagePicker from 'expo-image-picker';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { ActivityIndicator, ScrollView, Switch, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { Button } from "@/components/button";
-import { AdminCourseFormFields, useAdminCourseForm } from "@/components/admin/admin-course-form";
-import { ProofCapture, type CapturedProof } from "@/components/proof-capture";
-import { StatusBadge } from "@/components/status-badge";
-import { isNormalizedApiError } from "@/lib/api/contracts";
 import {
-  archiveAdminCourse,
-  deleteAdminCourseThumbnail,
-  fetchAdminCourseDetail,
-  updateAdminCourse,
-  uploadAdminCourseThumbnail,
-} from "@/lib/data/admin";
+  AdminCourseFormFields,
+  adminCourseFormDirtyPayload,
+  ADMIN_COURSE_SERVER_FIELD_MAP,
+  useAdminCourseForm,
+} from '@/components/admin/admin-course-form';
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { BottomSheet } from '@/components/ui/bottom-sheet';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { CourseThumbnail } from '@/components/courses/course-thumbnail';
+import { SkeletonBlock } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { COLORS } from '@/constants/theme';
+import { useAdminCategoriesQuery } from '@/hooks/use-admin-categories';
+import {
+  useAdminCourseQuery,
+  useArchiveAdminCourseMutation,
+  useDeleteAdminCourseThumbnailMutation,
+  useUpdateAdminCourseMutation,
+  useUploadAdminCourseThumbnailMutation,
+} from '@/hooks/use-admin-courses';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { AdminCategory, AdminCourse } from '@/types/lms';
 
-export default function AdminCourseDetailScreen() {
-  const { courseId } = useLocalSearchParams<{ courseId: string }>();
-  const router = useRouter();
-  const queryClient = useQueryClient();
+function ArchiveSheet({ visible, onClose, courseId, onArchived }: { visible: boolean; onClose: () => void; courseId: string; onArchived: () => void }) {
+  const archive = useArchiveAdminCourseMutation(courseId);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const detail = useQuery({ queryKey: ["admin", "course", courseId], queryFn: () => fetchAdminCourseDetail(courseId) });
-  const form = useAdminCourseForm(detail.data);
-  const [initializedFor, setInitializedFor] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [thumbnail, setThumbnail] = useState<CapturedProof | null>(null);
-  const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
-
-  if (detail.data && initializedFor !== detail.data.id) {
-    form.hydrate(detail.data);
-    setInitializedFor(detail.data.id);
-  }
-
-  function refresh() {
-    queryClient.invalidateQueries({ queryKey: ["admin", "course", courseId] });
-    queryClient.invalidateQueries({ queryKey: ["admin", "courses"] });
-  }
-
-  const save = useMutation({
-    mutationFn: () => updateAdminCourse(courseId, form.values),
-    onSuccess: () => {
-      setNotice("Course saved.");
-      refresh();
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The course could not be saved."),
-  });
-
-  const uploadThumbnail = useMutation({
-    mutationFn: () => uploadAdminCourseThumbnail(courseId, thumbnail!),
-    onSuccess: (result) => {
-      form.update("thumbnailUrl", result.thumbnailUrl);
-      setThumbnail(null);
-      refresh();
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The thumbnail could not be uploaded."),
-  });
-
-  const removeThumbnail = useMutation({
-    mutationFn: () => deleteAdminCourseThumbnail(courseId),
-    onSuccess: () => {
-      form.update("thumbnailUrl", null);
-      refresh();
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The thumbnail could not be removed."),
-  });
-
-  const archive = useMutation({
-    mutationFn: () => archiveAdminCourse(courseId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "courses"] });
-      router.back();
-    },
-    onError: (err) => {
-      setConfirmingArchive(false);
-      setArchiveError(isNormalizedApiError(err) ? err.message : "The course could not be archived.");
-    },
-  });
-
-  function submit() {
-    const validation = form.validate();
-    if (validation) {
-      setError(validation);
-      return;
+  async function handleConfirm() {
+    setFormError(null);
+    try {
+      const result = await archive.mutateAsync();
+      showToast(result.message, 'success');
+      onArchived();
+    } catch (error) {
+      // `course_in_use` (active enrollments) / `course_has_open_batches` (both 409) — surfaced verbatim.
+      setFormError((error as NormalizedApiError).message);
     }
-    setError(null);
-    setNotice(null);
-    save.mutate();
-  }
-
-  if (detail.isPending) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas" edges={["bottom"]}>
-        <ActivityIndicator color="#1d4ed8" />
-      </SafeAreaView>
-    );
-  }
-
-  if (detail.isError) {
-    const message = isNormalizedApiError(detail.error) ? detail.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["bottom"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Button label="Try again" onPress={() => detail.refetch()} fullWidth={false} />
-      </SafeAreaView>
-    );
   }
 
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <View className="flex-row items-center justify-between">
-            <StatusBadge label={form.values.published ? "Published" : "Draft"} tone={form.values.published ? "success" : "neutral"} />
-          </View>
+    <BottomSheet visible={visible} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <AppText variant="heading-sm" className="mb-2">
+          Archive course
+        </AppText>
+        <AppText variant="body" className="mb-4 text-text-secondary">
+          This is a soft, reversible archive — not a permanent delete. Enrolment history and receipts are unaffected, and it can be restored later from the Archived filter on the Courses list.
+        </AppText>
+        {formError ? (
+          <AppText variant="body" className="mb-3 text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Archive course" variant="destructive" onPress={handleConfirm} loading={archive.isPending} />
+        <Button label="Cancel" variant="secondary" className="mb-2 mt-3" onPress={onClose} disabled={archive.isPending} />
+      </ScrollView>
+    </BottomSheet>
+  );
+}
 
-          <View className="gap-2">
-            <Text className="text-sm font-semibold text-slate-700">Course thumbnail</Text>
-            {form.values.thumbnailUrl ? (
-              <View className="gap-2">
-                <Image source={{ uri: form.values.thumbnailUrl }} style={{ width: "100%", height: 160, borderRadius: 12 }} contentFit="cover" />
-                <Pressable
-                  onPress={() => removeThumbnail.mutate()}
-                  disabled={removeThumbnail.isPending}
-                  className="h-10 flex-row items-center justify-center gap-2 rounded-xl border border-slate-300 active:bg-slate-100"
-                >
-                  {removeThumbnail.isPending ? <ActivityIndicator color="#64748b" /> : <Feather name="trash-2" size={14} color="#64748b" />}
-                  <Text className="text-sm font-medium text-slate-700">Remove</Text>
-                </Pressable>
+/**
+ * Everything below the thumbnail/published header — split out so
+ * `useAdminCourseForm(course)` (and its slug-lock state) is only ever
+ * constructed once `course` has actually loaded, the same reason
+ * `(admin)/users/[userId].tsx`'s `EditDetailsSheet` only mounts once
+ * `detail.data` exists rather than trying to re-sync `defaultValues` after
+ * an async fetch resolves.
+ */
+function CourseEditForm({ course, categories, courseId }: { course: AdminCourse; categories: AdminCategory[]; courseId: string }) {
+  const form = useAdminCourseForm(course);
+  const updateCourse = useUpdateAdminCourseMutation(courseId);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const onSubmit = form.handleSubmit(async (values) => {
+    setFormError(null);
+    const payload = adminCourseFormDirtyPayload(values, form.formState.dirtyFields);
+    if (Object.keys(payload).length === 0) {
+      showToast('Nothing to save.', 'success');
+      return;
+    }
+    try {
+      await updateCourse.mutateAsync(payload);
+      showToast('Course updated.', 'success');
+      form.reset(values);
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = ADMIN_COURSE_SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) form.setError(formField, { message: messages[0] });
+        }
+        return;
+      }
+      setFormError(apiError.message);
+    }
+  });
+
+  return (
+    <View style={{ gap: 20 }}>
+      <AdminCourseFormFields form={form} categories={categories} showPublishedSwitch={false} />
+      {formError ? (
+        <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+          {formError}
+        </AppText>
+      ) : null}
+      <Button label="Save changes" onPress={onSubmit} loading={updateCourse.isPending} />
+    </View>
+  );
+}
+
+/**
+ * Course detail/edit — `GET /admin/courses/{course}`
+ * (`Admin\CourseController::show()`). Every lifecycle action lives behind
+ * its own confirm step (mirrors the Users detail's "Archive account"
+ * sheet), with every named error code surfaced verbatim.
+ *
+ * The Published switch here calls `update()` directly and immediately —
+ * unlike the rest of the form, it's a real live toggle, not something that
+ * waits for "Save changes" (matching how the task frames it: a quick,
+ * reversible state flip, distinct from the bigger, confirmation-gated
+ * Archive action below it).
+ */
+export default function AdminCourseDetailScreen() {
+  const router = useRouter();
+  const { courseId } = useLocalSearchParams<{ courseId: string }>();
+  const detail = useAdminCourseQuery(courseId);
+  const categories = useAdminCategoriesQuery();
+  const updateCourse = useUpdateAdminCourseMutation(courseId);
+  const uploadThumbnail = useUploadAdminCourseThumbnailMutation(courseId);
+  const deleteThumbnail = useDeleteAdminCourseThumbnailMutation(courseId);
+  const [published, setPublished] = useState<boolean | null>(null);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | undefined | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+
+  if (!courseId) return null;
+
+  const effectivePublished = published ?? detail.data?.published ?? false;
+  const effectiveThumbnailUrl = thumbnailUrl !== null ? thumbnailUrl : detail.data?.thumbnailUrl;
+
+  async function handleTogglePublished(next: boolean) {
+    setPublished(next);
+    try {
+      await updateCourse.mutateAsync({ published: next });
+      showToast(next ? 'Course published.' : 'Course moved to draft.', 'success');
+    } catch (error) {
+      setPublished(!next);
+      showToast((error as NormalizedApiError).message, 'danger');
+    }
+  }
+
+  async function pickThumbnail(source: 'camera' | 'library') {
+    const permission =
+      source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      showToast(source === 'camera' ? 'Camera access is needed to take a photo.' : 'Photo library access is needed to select a photo.', 'danger');
+      return;
+    }
+    const result =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ quality: 0.8, allowsEditing: true, aspect: [4, 3] })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8, allowsEditing: true, aspect: [4, 3] });
+    if (result.canceled || result.assets.length === 0) return;
+    const asset = result.assets[0];
+    try {
+      // Same `content://` -> `file://` normalization fix as
+      // `(student)/profile/edit.tsx`'s `handlePickAvatar` — on Android the
+      // picker's crop step can hand back a `content://` URI that React
+      // Native's multipart upload can't reliably read. Copying into the
+      // app's own cache directory first guarantees a `file://` path
+      // FormData can always read.
+      const sourceFile = new File(asset.uri);
+      const localFile = new File(Paths.cache, `course-thumbnail-${Date.now()}${sourceFile.extension || '.jpg'}`);
+      await sourceFile.copy(localFile);
+      const uploaded = await uploadThumbnail.mutateAsync({
+        uri: localFile.uri,
+        fileName: asset.fileName ?? localFile.name,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+      });
+      setThumbnailUrl(uploaded.thumbnailUrl ?? undefined);
+      showToast('Thumbnail updated.', 'success');
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    }
+  }
+
+  async function handleRemoveThumbnail() {
+    try {
+      await deleteThumbnail.mutateAsync();
+      setThumbnailUrl(undefined);
+      showToast('Thumbnail removed.', 'success');
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    }
+  }
+
+  return (
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Course" onBack={() => router.back()} />
+
+      {detail.isPending ? (
+        <View style={{ gap: 16 }} className="px-5 pt-4">
+          <SkeletonBlock width="100%" height={220} radius={22} />
+          <SkeletonBlock width="100%" height={160} radius={16} />
+        </View>
+      ) : detail.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {detail.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => detail.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 20, gap: 20, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+          <Card variant="hero">
+            <View className="items-center">
+              <View>
+                <CourseThumbnail uri={effectiveThumbnailUrl} width={200} radius={16} />
+                {uploadThumbnail.isPending || deleteThumbnail.isPending ? (
+                  <View className="absolute inset-0 items-center justify-center rounded-lg bg-black/40">
+                    <ActivityIndicator color="#FFFFFF" />
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-            <ProofCapture value={thumbnail} onChange={setThumbnail} label={form.values.thumbnailUrl ? "Replace thumbnail" : "Add a thumbnail"} />
-            {thumbnail ? (
-              <Pressable
-                onPress={() => uploadThumbnail.mutate()}
-                disabled={uploadThumbnail.isPending}
-                className="h-10 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-              >
-                {uploadThumbnail.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-bold text-white">Upload thumbnail</Text>}
-              </Pressable>
-            ) : null}
-          </View>
-
-          <AdminCourseFormFields values={form.values} update={form.update} updateTitle={form.updateTitle} editing />
-
-          <View className="flex-row items-center justify-between rounded-xl border border-slate-200 bg-white p-3.5">
-            <Text className="text-sm font-semibold text-slate-700">Published</Text>
-            <Switch value={form.values.published} onValueChange={(value) => form.update("published", value)} />
-          </View>
-
-          {notice ? (
-            <View className="rounded-xl bg-success-100 p-3">
-              <Text className="text-sm text-success-700">{notice}</Text>
             </View>
-          ) : null}
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
+            <View className="mt-4 flex-row" style={{ gap: 8 }}>
+              <Button label="Replace" variant="secondary" fullWidth={false} className="flex-1" onPress={() => pickThumbnail('library')} disabled={uploadThumbnail.isPending} />
+              <Button label="Take photo" variant="secondary" fullWidth={false} className="flex-1" onPress={() => pickThumbnail('camera')} disabled={uploadThumbnail.isPending} />
             </View>
-          ) : null}
-
-          <Pressable
-            onPress={submit}
-            disabled={save.isPending}
-            className="h-12 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-          >
-            {save.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Save changes</Text>}
-          </Pressable>
-
-          <View className="gap-3 rounded-2xl border border-danger-200 bg-white p-4 shadow-sm">
-            <Text className="text-base font-bold text-slate-950">Archive this course</Text>
-            <Text className="text-sm text-slate-600">
-              It disappears from the catalogue and from every list, and no new enrolment can reference it. Existing payment
-              records, receipts and attendance history are kept intact.
-            </Text>
-            {archiveError ? (
-              <View className="rounded-xl bg-danger-100 p-3">
-                <Text className="text-sm text-danger-700">{archiveError}</Text>
-              </View>
+            {effectiveThumbnailUrl ? (
+              <Button
+                label="Remove thumbnail"
+                variant="destructive-outline"
+                className="mt-2"
+                onPress={handleRemoveThumbnail}
+                loading={deleteThumbnail.isPending}
+              />
             ) : null}
-            {confirmingArchive ? (
-              <View className="flex-row gap-3">
-                <Pressable
-                  onPress={() => archive.mutate()}
-                  disabled={archive.isPending}
-                  className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-danger-700 active:opacity-90 disabled:opacity-60"
-                >
-                  {archive.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-bold text-white">Yes, archive it</Text>}
-                </Pressable>
-                <Pressable
-                  onPress={() => setConfirmingArchive(false)}
-                  disabled={archive.isPending}
-                  className="h-11 flex-1 items-center justify-center rounded-xl border border-slate-300 active:bg-slate-100"
-                >
-                  <Text className="text-sm font-bold text-slate-700">Cancel</Text>
-                </Pressable>
+          </Card>
+
+          <Card variant="standard">
+            <View className="flex-row items-center justify-between">
+              <View className="flex-1 pr-3">
+                <AppText variant="body-emphasis">Published</AppText>
+                <AppText variant="caption" className="mt-0.5 text-text-secondary">
+                  Live — takes effect immediately, no need to save.
+                </AppText>
               </View>
-            ) : (
-              <Pressable
-                onPress={() => {
-                  setArchiveError(null);
-                  setConfirmingArchive(true);
-                }}
-                className="h-11 flex-row items-center justify-center gap-2 rounded-xl border border-danger-300 active:bg-danger-100"
-              >
-                <Feather name="archive" size={16} color="#b91c1c" />
-                <Text className="text-sm font-bold text-danger-700">Archive course</Text>
-              </Pressable>
-            )}
-          </View>
+              <Switch value={effectivePublished} onValueChange={handleTogglePublished} trackColor={{ true: COLORS.accent[600], false: COLORS.light.borderStrong }} />
+            </View>
+          </Card>
+
+          <CourseEditForm course={detail.data} categories={categories.data ?? []} courseId={courseId} />
+
+          <Button label="Archive course" variant="destructive-outline" onPress={() => setArchiveOpen(true)} />
         </ScrollView>
-      </KeyboardAvoidingView>
-    </AppScreen>
+      )}
+
+      {detail.data ? <ArchiveSheet visible={archiveOpen} onClose={() => setArchiveOpen(false)} courseId={courseId} onArchived={() => router.back()} /> : null}
+    </View>
   );
 }

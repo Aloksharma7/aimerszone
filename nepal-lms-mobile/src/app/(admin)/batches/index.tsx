@@ -1,159 +1,202 @@
-import { Feather } from "@expo/vector-icons";
-import { FlashList } from "@shopify/flash-list";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, ScrollView, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { ProgressBar } from "@/components/progress-bar";
-import { StatusBadge } from "@/components/status-badge";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchAdminBatchesPage } from "@/lib/data/admin";
-import type { AdminBatch } from "@/types/lms";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { SelectableChip, StatusPill, type StatusTone } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { ProgressBar } from '@/components/courses/progress-bar';
+import { ChipTabs } from '@/components/ui/segmented-control';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Fab } from '@/components/ui/fab';
+import { InputField } from '@/components/ui/input';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { COLORS } from '@/constants/theme';
+import { useAdminBatchesQuery, useRestoreAdminBatchMutation } from '@/hooks/use-admin-batches';
+import { useAdminCoursesQuery } from '@/hooks/use-admin-courses';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { AdminBatch } from '@/types/lms';
 
-const filters = [
-  { value: undefined, label: "All" },
-  { value: "open", label: "Open" },
-  { value: "ongoing", label: "Ongoing" },
-  { value: "draft", label: "Draft" },
-  { value: "closed", label: "Closed" },
-];
+const STATUS_OPTIONS = ['All', 'Draft', 'Open', 'Ongoing', 'Completed', 'Closed', 'Cancelled', 'Archived'] as const;
+type StatusOption = (typeof STATUS_OPTIONS)[number];
 
-const statusTone: Record<string, "success" | "info" | "neutral" | "danger"> = {
-  open: "success",
-  ongoing: "info",
-  draft: "neutral",
-  closed: "neutral",
-  cancelled: "danger",
+const STATUS_TO_QUERY: Record<StatusOption, string> = {
+  All: '',
+  Draft: 'draft',
+  Open: 'open',
+  Ongoing: 'ongoing',
+  Completed: 'completed',
+  Closed: 'closed',
+  Cancelled: 'cancelled',
+  Archived: 'archived',
 };
 
-export default function AdminBatchesScreen() {
-  const router = useRouter();
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [status, setStatus] = useState<string | undefined>(undefined);
+const STATUS_TONE: Record<string, StatusTone> = {
+  draft: 'info',
+  open: 'success',
+  ongoing: 'success',
+  completed: 'info',
+  closed: 'warning',
+  cancelled: 'danger',
+};
 
+/** Debounces the raw text so a keystroke doesn't re-filter on every character. */
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(search.trim()), 400);
+    const timer = setTimeout(() => setDebounced(value), delayMs);
     return () => clearTimeout(timer);
-  }, [search]);
-
-  const batches = useInfiniteQuery({
-    queryKey: ["admin", "batches", debounced, status],
-    queryFn: ({ pageParam }) => fetchAdminBatchesPage(pageParam, debounced || undefined, status),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => lastPage.nextPage,
-  });
-
-  const items = batches.data?.pages.flatMap((page) => page.items) ?? [];
-
-  return (
-    <AppScreen edges={["top"]}>
-      <View className="gap-3 px-5 pt-6">
-        <View className="flex-row items-center justify-between">
-          <Text className="text-2xl font-bold text-slate-950">Batches</Text>
-          <Pressable
-            onPress={() => router.push("/(admin)/batches/new")}
-            className="h-10 flex-row items-center gap-1.5 rounded-xl bg-brand-700 px-3.5 active:bg-brand-800"
-          >
-            <Feather name="plus" size={16} color="#fff" />
-            <Text className="text-sm font-bold text-white">New</Text>
-          </Pressable>
-        </View>
-
-        <View className="h-11 flex-row items-center gap-2 rounded-xl border border-slate-300 bg-white px-3">
-          <Feather name="search" size={16} color="#94a3b8" />
-          <TextInput className="flex-1 text-base text-slate-900" placeholder="Search batch, course or teacher" value={search} onChangeText={setSearch} autoCapitalize="none" />
-        </View>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View className="flex-row gap-2">
-            {filters.map((filter) => {
-              const selected = status === filter.value;
-              return (
-                <Pressable
-                  key={filter.label}
-                  onPress={() => setStatus(filter.value)}
-                  className={`rounded-full border px-3.5 py-2 ${selected ? "border-brand-700 bg-brand-700" : "border-slate-300 bg-white"}`}
-                >
-                  <Text className={`text-sm font-medium ${selected ? "text-white" : "text-slate-700"}`}>{filter.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-      </View>
-
-      {batches.isPending ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator color="#1d4ed8" />
-        </View>
-      ) : batches.isError ? (
-        <View className="flex-1 items-center justify-center gap-4 px-6">
-          <Text className="text-center text-sm text-slate-600">{isNormalizedApiError(batches.error) ? batches.error.message : "Something went wrong."}</Text>
-          <Pressable onPress={() => batches.refetch()} className="h-11 items-center justify-center rounded-xl bg-brand-700 px-5 active:bg-brand-800">
-            <Text className="text-sm font-semibold text-white">Try again</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <FlashList
-          data={items}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <View className="px-5 py-1.5">
-              <BatchRow batch={item} />
-            </View>
-          )}
-          contentContainerStyle={{ paddingVertical: 16 }}
-          refreshing={batches.isRefetching && !batches.isFetchingNextPage}
-          onRefresh={() => batches.refetch()}
-          onEndReachedThreshold={0.4}
-          onEndReached={() => {
-            if (batches.hasNextPage && !batches.isFetchingNextPage) batches.fetchNextPage();
-          }}
-          ListEmptyComponent={
-            <View className="mx-5">
-              <EmptyState icon="search" title="No matches" description="Try a different search term." />
-            </View>
-          }
-          ListFooterComponent={batches.isFetchingNextPage ? <ActivityIndicator className="py-4" color="#1d4ed8" /> : null}
-        />
-      )}
-    </AppScreen>
-  );
+  }, [value, delayMs]);
+  return debounced;
 }
 
-function BatchRow({ batch }: { batch: AdminBatch }) {
+/**
+ * Batches list — `GET /admin/batches` (`Admin\BatchController::index()`),
+ * status- and course-filterable, paginated via `FlashList` +
+ * `useInfiniteQuery`. Mirrors the Courses list's structure exactly
+ * (`(admin)/courses/index.tsx`), with one deliberate difference: the
+ * search box here filters client-side over whatever's already loaded —
+ * `BatchController::index()` has no `?q=` param the way `CourseController`
+ * does, so there's no server search to wire up.
+ *
+ * "Archived" is `?status=archived`, a different concept from the
+ * `AdminBatchStatus` values also accepted under the same param — a
+ * soft-deleted batch, not a `BatchStatus` case (there is no such case).
+ * `show()`/`update()` both resolve against the non-trashed scope, so an
+ * archived row shows an inline "Restore" action instead of navigating to a
+ * detail screen that would 404 — same fix the Courses list uses.
+ */
+export default function AdminBatchesScreen() {
   const router = useRouter();
-  const percent = batch.capacity ? Math.round((batch.studentsCount / batch.capacity) * 100) : 0;
+  const [search, setSearch] = useState('');
+  const [statusOption, setStatusOption] = useState<StatusOption>('All');
+  const [courseId, setCourseId] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim().toLowerCase(), 300);
+  // First page only, used purely for the filter-chip row below — see
+  // `CoursePickerSheet`'s matching comment in `admin-batch-form.tsx`.
+  const courseOptions = useAdminCoursesQuery('', '', '');
+  const batches = useAdminBatchesQuery(STATUS_TO_QUERY[statusOption], courseId);
+  const restoreBatch = useRestoreAdminBatchMutation();
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  async function handleRestore(batch: AdminBatch) {
+    setRestoringId(batch.id);
+    try {
+      const result = await restoreBatch.mutateAsync(batch.id);
+      showToast(result.message, 'success');
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
+  const allRows = useMemo(() => batches.data?.pages.flatMap((page) => page.items) ?? [], [batches.data]);
+  const rows = useMemo(
+    () =>
+      debouncedSearch
+        ? allRows.filter(
+            (batch) =>
+              batch.title.toLowerCase().includes(debouncedSearch) ||
+              batch.courseTitle.toLowerCase().includes(debouncedSearch) ||
+              batch.teacherNames.some((name) => name.toLowerCase().includes(debouncedSearch)),
+          )
+        : allRows,
+    [allRows, debouncedSearch],
+  );
+  const courseRows = courseOptions.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <Pressable
-      onPress={() => router.push({ pathname: "/(admin)/batches/[batchId]", params: { batchId: batch.id } })}
-      className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm active:bg-slate-50"
-    >
-      <View className="flex-row items-start justify-between gap-2">
-        <View className="flex-1">
-          <Text className="text-sm font-semibold text-slate-900" numberOfLines={1}>
-            {batch.title}
-          </Text>
-          <Text className="mt-0.5 text-xs text-slate-500" numberOfLines={1}>
-            {batch.courseTitle}
-          </Text>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Batches" onBack={() => router.back()} />
+
+      <View className="px-5 pb-3 pt-4">
+        <InputField placeholder="Filter by title, course, or teacher" value={search} onChangeText={setSearch} returnKeyType="search" autoCorrect={false} />
+      </View>
+      <ChipTabs options={[...STATUS_OPTIONS]} value={statusOption} onChange={(value) => setStatusOption(value as StatusOption)} className="mb-2" />
+
+      {courseRows.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }} className="mb-3">
+          <SelectableChip label="All courses" selected={courseId === ''} onPress={() => setCourseId('')} />
+          {courseRows.map((course) => (
+            <SelectableChip key={course.id} label={course.title} selected={courseId === course.id} onPress={() => setCourseId(course.id)} />
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {batches.isPending ? (
+        <View style={{ gap: 12 }} className="px-5">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
         </View>
-        <StatusBadge label={batch.status} tone={statusTone[batch.status] ?? "neutral"} />
-      </View>
-      <Text className="mt-1.5 text-xs text-slate-500" numberOfLines={1}>
-        {batch.teacherNames.join(", ") || "No teacher assigned"} · {batch.scheduleSummary || "No schedule set"}
-      </Text>
-      <View className="mt-2">
-        <Text className="text-xs font-semibold text-slate-700">
-          {batch.studentsCount}/{batch.capacity} students
-        </Text>
-        <ProgressBar percent={percent} />
-      </View>
-    </Pressable>
+      ) : batches.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {batches.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => batches.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon="calendar"
+          title="No batches found"
+          description={debouncedSearch || statusOption !== 'All' || courseId ? 'Try a different filter.' : 'Batches you create will show up here.'}
+          action={debouncedSearch ? { label: 'Clear search', onPress: () => setSearch('') } : undefined}
+        />
+      ) : (
+        <FlashList<AdminBatch>
+          data={rows}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 96 }}
+          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+          onEndReachedThreshold={0.4}
+          onEndReached={() => {
+            if (batches.hasNextPage && !batches.isFetchingNextPage) void batches.fetchNextPage();
+          }}
+          ListFooterComponent={batches.isFetchingNextPage ? <ActivityIndicator color={COLORS.accent[600]} style={{ marginVertical: 16 }} /> : null}
+          renderItem={({ item }) => {
+            const isArchivedView = statusOption === 'Archived';
+            const percent = item.capacity > 0 ? Math.min(100, (item.studentsCount / item.capacity) * 100) : 0;
+            return (
+              <Card variant="standard" onPress={isArchivedView ? undefined : () => router.push(`/(admin)/batches/${item.id}` as never)}>
+                <View className="flex-row items-start justify-between">
+                  <View className="flex-1 pr-3">
+                    <AppText variant="body-emphasis" numberOfLines={1}>
+                      {item.title}
+                    </AppText>
+                    <AppText variant="caption" className="mt-0.5" numberOfLines={1}>
+                      {item.courseTitle}
+                    </AppText>
+                    <AppText variant="caption" className="mt-0.5 text-text-muted" numberOfLines={1}>
+                      {item.teacherNames.length > 0 ? item.teacherNames.join(', ') : 'No teacher assigned'}
+                    </AppText>
+                  </View>
+                  {isArchivedView ? (
+                    <Button label="Restore" variant="secondary" fullWidth={false} loading={restoringId === item.id} onPress={() => handleRestore(item)} />
+                  ) : (
+                    <StatusPill label={item.status[0].toUpperCase() + item.status.slice(1)} tone={STATUS_TONE[item.status] ?? 'info'} />
+                  )}
+                </View>
+                <View className="mt-3">
+                  <View className="mb-1 flex-row items-center justify-between">
+                    <AppText variant="caption" numeric>
+                      {item.capacity > 0 ? `${item.studentsCount}/${item.capacity} students` : `${item.studentsCount} students`}
+                    </AppText>
+                  </View>
+                  {item.capacity > 0 ? <ProgressBar percent={percent} /> : null}
+                </View>
+              </Card>
+            );
+          }}
+        />
+      )}
+
+      <Fab accessibilityLabel="New batch" onPress={() => router.push('/(admin)/batches/new' as never)} />
+    </View>
   );
 }

@@ -1,116 +1,153 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { File, Paths } from 'expo-file-system';
+import * as ImagePicker from 'expo-image-picker';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { AdminCourseFormFields, useAdminCourseForm } from "@/components/admin/admin-course-form";
-import { ProofCapture, type CapturedProof } from "@/components/proof-capture";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { createAdminCourse, uploadAdminCourseThumbnail } from "@/lib/data/admin";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { AdminCourseFormFields, adminCourseFormValuesToPayload, ADMIN_COURSE_SERVER_FIELD_MAP, useAdminCourseForm } from '@/components/admin/admin-course-form';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { CourseThumbnail } from '@/components/courses/course-thumbnail';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { useAdminCategoriesQuery } from '@/hooks/use-admin-categories';
+import { useCreateAdminCourseMutation, useUploadAdminCourseThumbnailMutation } from '@/hooks/use-admin-courses';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { AdminCourseCreateResult } from '@/types/lms';
 
-export default function NewAdminCourseScreen() {
-  const router = useRouter();
-  const queryClient = useQueryClient();
-  const form = useAdminCourseForm(null);
-  const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ id: string; slug: string } | null>(null);
-  const [thumbnail, setThumbnail] = useState<CapturedProof | null>(null);
+function ThumbnailStep({ result, onDone }: { result: AdminCourseCreateResult; onDone: () => void }) {
+  const uploadThumbnail = useUploadAdminCourseThumbnailMutation(result.id);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | undefined>(undefined);
 
-  const submit = useMutation({
-    mutationFn: (publish: boolean) => createAdminCourse({ ...form.values, published: publish }),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "courses"] });
-      setCreated(result);
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The course could not be saved."),
-  });
-
-  const uploadThumbnail = useMutation({
-    mutationFn: () => uploadAdminCourseThumbnail(created!.id, thumbnail!),
-    onSuccess: () => router.replace({ pathname: "/(admin)/courses/[courseId]", params: { courseId: created!.id } }),
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The thumbnail could not be uploaded."),
-  });
-
-  function submitForm(publish: boolean) {
-    const validation = form.validate();
-    if (validation) {
-      setError(validation);
+  async function pickThumbnail(source: 'camera' | 'library') {
+    const permission =
+      source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      showToast(source === 'camera' ? 'Camera access is needed to take a photo.' : 'Photo library access is needed to select a photo.', 'danger');
       return;
     }
-    setError(null);
-    submit.mutate(publish);
+    const result2 =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ quality: 0.8, allowsEditing: true, aspect: [4, 3] })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8, allowsEditing: true, aspect: [4, 3] });
+    if (result2.canceled || result2.assets.length === 0) return;
+    const asset = result2.assets[0];
+    try {
+      // Same `content://` -> `file://` normalization fix as
+      // `(student)/profile/edit.tsx`'s `handlePickAvatar` — on Android the
+      // picker (especially after the `allowsEditing` crop step) can hand
+      // back a `content://` URI that React Native's multipart upload can't
+      // reliably read, surfacing as a generic network error. Copying into
+      // the app's own cache directory first guarantees a `file://` path
+      // FormData can always read.
+      const sourceFile = new File(asset.uri);
+      const localFile = new File(Paths.cache, `course-thumbnail-${Date.now()}${sourceFile.extension || '.jpg'}`);
+      await sourceFile.copy(localFile);
+      const uploaded = await uploadThumbnail.mutateAsync({
+        uri: localFile.uri,
+        fileName: asset.fileName ?? localFile.name,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+      });
+      setThumbnailUrl(uploaded.thumbnailUrl);
+      showToast('Thumbnail uploaded.', 'success');
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    }
   }
+
+  return (
+    <View className="flex-1 px-5 pt-6" style={{ gap: 16 }}>
+      <Card variant="hero">
+        <AppText variant="overline">Course created</AppText>
+        <AppText variant="body" className="mt-1 text-text-secondary">
+          Add a thumbnail now, or skip and add one later from the course&apos;s own page.
+        </AppText>
+        <View className="mt-4 items-center">
+          <View>
+            <CourseThumbnail uri={thumbnailUrl} width={220} radius={16} />
+            {uploadThumbnail.isPending ? (
+              <View className="absolute inset-0 items-center justify-center rounded-lg bg-black/40">
+                <ActivityIndicator color="#FFFFFF" />
+              </View>
+            ) : null}
+          </View>
+        </View>
+        <View className="mt-4 flex-row" style={{ gap: 8 }}>
+          <Button label="Choose photo" variant="secondary" fullWidth={false} className="flex-1" onPress={() => pickThumbnail('library')} disabled={uploadThumbnail.isPending} />
+          <Button label="Take photo" variant="secondary" fullWidth={false} className="flex-1" onPress={() => pickThumbnail('camera')} disabled={uploadThumbnail.isPending} />
+        </View>
+      </Card>
+      <Button label="Done" onPress={onDone} />
+    </View>
+  );
+}
+
+/**
+ * New course — `POST /admin/courses` (`Admin\CourseController::store()`).
+ * Mirrors the Users portal's "New user" flow: the form first, then (since
+ * `uploadThumbnail()` needs an existing course id) an optional post-create
+ * thumbnail step, same create-then-upload sequencing `/account/avatar`
+ * uses for the profile photo.
+ *
+ * Two explicit buttons ("Save as draft" / "Save and publish") drive
+ * `published` here rather than the shared form's own switch — see
+ * `AdminCourseFormFields`'s `showPublishedSwitch` comment — so the create
+ * screen's fields render without it.
+ */
+export default function NewAdminCourseScreen() {
+  const router = useRouter();
+  const categories = useAdminCategoriesQuery();
+  const createCourse = useCreateAdminCourseMutation();
+  const form = useAdminCourseForm();
+  const [formError, setFormError] = useState<string | null>(null);
+  const [created, setCreated] = useState<AdminCourseCreateResult | null>(null);
+
+  const onSubmit = (publish: boolean) =>
+    form.handleSubmit(async (values) => {
+      setFormError(null);
+      try {
+        const result = await createCourse.mutateAsync({ ...adminCourseFormValuesToPayload(values), published: publish });
+        setCreated(result);
+      } catch (error) {
+        const apiError = error as NormalizedApiError;
+        if (apiError.code === 'validation_failed' && apiError.validation) {
+          for (const [serverField, messages] of Object.entries(apiError.validation)) {
+            const formField = ADMIN_COURSE_SERVER_FIELD_MAP[serverField];
+            if (formField && messages[0]) form.setError(formField, { message: messages[0] });
+          }
+          return;
+        }
+        setFormError(apiError.message);
+      }
+    });
 
   if (created) {
     return (
-      <AppScreen edges={["bottom"]}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <View className="rounded-2xl border border-success-200 bg-success-100 p-5">
-            <Text className="text-lg font-bold text-success-700">Course created</Text>
-            <Text className="mt-1 text-sm text-success-700">Add a thumbnail now, or skip and add one later from the course page.</Text>
-          </View>
-
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
-
-          <ProofCapture value={thumbnail} onChange={setThumbnail} label="Course thumbnail" />
-
-          <View className="flex-row gap-3">
-            {thumbnail ? (
-              <Pressable
-                onPress={() => uploadThumbnail.mutate()}
-                disabled={uploadThumbnail.isPending}
-                className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-              >
-                {uploadThumbnail.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-bold text-white">Upload and finish</Text>}
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => router.replace({ pathname: "/(admin)/courses/[courseId]", params: { courseId: created.id } })}
-              className="h-11 flex-1 items-center justify-center rounded-xl border border-slate-300 active:bg-slate-100"
-            >
-              <Text className="text-sm font-bold text-slate-700">Skip for now</Text>
-            </Pressable>
-          </View>
-        </ScrollView>
-      </AppScreen>
+      <View className="flex-1 bg-background">
+        <DetailAppBar title="Course created" />
+        <ThumbnailStep result={created} onDone={() => router.replace(`/(admin)/courses/${created.id}` as never)} />
+      </View>
     );
   }
 
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <AdminCourseFormFields values={form.values} update={form.update} updateTitle={form.updateTitle} editing={false} />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <DetailAppBar title="New course" onBack={() => router.back()} />
+      <ScrollView className="flex-1" contentContainerStyle={{ padding: 20, gap: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+        <AdminCourseFormFields form={form} categories={categories.data ?? []} showPublishedSwitch={false} />
 
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
+        {formError ? (
+          <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
 
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => submitForm(false)}
-              disabled={submit.isPending}
-              className="h-12 flex-1 items-center justify-center rounded-xl border border-slate-300 active:bg-slate-100 disabled:opacity-60"
-            >
-              <Text className="text-sm font-bold text-slate-700">Save as draft</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => submitForm(true)}
-              disabled={submit.isPending}
-              className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-            >
-              {submit.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-sm font-bold text-white">Save and publish</Text>}
-            </Pressable>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </AppScreen>
+        <View style={{ gap: 10 }}>
+          <Button label="Save and publish" onPress={onSubmit(true)} loading={createCourse.isPending} />
+          <Button label="Save as draft" variant="secondary" onPress={onSubmit(false)} loading={createCourse.isPending} />
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

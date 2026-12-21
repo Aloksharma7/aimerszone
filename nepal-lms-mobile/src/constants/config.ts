@@ -1,16 +1,24 @@
 /**
- * EXPO_PUBLIC_-prefixed vars are inlined at build time by Expo — same
- * mechanism as Next.js's NEXT_PUBLIC_*, and just as visible to anyone who
- * decompiles the app, so nothing secret belongs here (matches the backend's
- * assumption that every /api/v1 route is a public network boundary already
- * guarded by auth, not by the URL being secret).
- *
- * A physical device cannot reach the dev machine via 127.0.0.1/localhost —
- * that resolves to the phone itself. Use the dev machine's LAN IP
- * (e.g. http://192.168.1.20:8000) in .env for device testing; localhost only
- * works from an emulator/simulator or Expo web. See README.md.
+ * `EXPO_PUBLIC_`-prefixed vars are build-time-inlined and public by
+ * construction — nothing secret goes here. The API's own Bearer-token auth
+ * is the actual security boundary, not URL secrecy. See .env.example.
  */
-export const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL ?? '').replace(/\/+$/, '');
 
-/** Neutral gray blur shown while any network image (thumbnail, avatar) is loading — see docs/CODING-STANDARDS.md. */
-export const IMAGE_PLACEHOLDER_BLURHASH = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
+if (!API_BASE_URL && !__DEV__) {
+  // Fail loudly in a production build rather than silently hitting a
+  // relative "" base URL — this should never happen if EAS build env vars
+  // are configured correctly.
+  console.error('EXPO_PUBLIC_API_BASE_URL is not set.');
+}
+
+/** `/api/v1` is appended once here — every lib/data/*.ts function path starts after this. */
+export const API_V1_URL = `${API_BASE_URL}/api/v1`;
+
+/**
+ * Generic placeholder blurhash for network images before their real
+ * blurhash (if the backend ever starts returning one) is available. Kept
+ * identical across the app so every skeleton-to-image transition looks the
+ * same. See CODING-STANDARDS.md's "Images" performance rule.
+ */
+export const IMAGE_PLACEHOLDER_BLURHASH = 'L6PZfSi_.AyE_3t7t7R**0o#DgR4';

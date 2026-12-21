@@ -1,122 +1,132 @@
-import { Feather } from "@expo/vector-icons";
-import { FlashList } from "@shopify/flash-list";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchAuditLogPage } from "@/lib/data/admin";
-import type { AuditLogEntry } from "@/types/lms";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { ChipTabs } from '@/components/ui/segmented-control';
+import { EmptyState } from '@/components/ui/empty-state';
+import { InputField } from '@/components/ui/input';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { COLORS } from '@/constants/theme';
+import { useAdminAuditLogQuery } from '@/hooks/use-admin-audit-log';
+import { API_ERROR_CODES } from '@/lib/api/contracts';
+import type { ApiAdminAuditActionGroup } from '@/lib/data/api-dtos';
+import { formatDate, formatTime } from '@/lib/data/format';
+import type { AdminAuditLogEntry } from '@/types/lms';
 
-const groups = [
-  { value: undefined, label: "All" },
-  { value: "identity_access", label: "Identity & access" },
-  { value: "payments", label: "Payments" },
-  { value: "learning_operations", label: "Learning ops" },
-  { value: "settings", label: "Settings" },
-];
+/**
+ * `AuditLogController::ACTION_GROUPS`' exact four keys, plus an implicit
+ * "All" — never invented client-side, read directly off the backend
+ * constant.
+ */
+const GROUP_OPTIONS = ['All', 'Identity & Access', 'Payments', 'Learning Operations', 'Settings'] as const;
+type GroupOption = (typeof GROUP_OPTIONS)[number];
 
-export default function AdminAuditLogScreen() {
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [group, setGroup] = useState<string | undefined>(undefined);
+const GROUP_TO_QUERY: Record<GroupOption, ApiAdminAuditActionGroup | ''> = {
+  All: '',
+  'Identity & Access': 'identity_access',
+  Payments: 'payments',
+  'Learning Operations': 'learning_operations',
+  Settings: 'settings',
+};
 
+/** Debounces the raw text input so a keystroke doesn't fire a new `GET /admin/audit-logs?search=` request on every character. */
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(search.trim()), 400);
+    const timer = setTimeout(() => setDebounced(value), delayMs);
     return () => clearTimeout(timer);
-  }, [search]);
-
-  const entries = useInfiniteQuery({
-    queryKey: ["admin", "audit-log", debounced, group],
-    queryFn: ({ pageParam }) => fetchAuditLogPage(pageParam, debounced || undefined, group),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => lastPage.nextPage,
-  });
-
-  const items = entries.data?.pages.flatMap((page) => page.items) ?? [];
-
-  return (
-    <AppScreen edges={["bottom"]}>
-      <View className="gap-3 px-5 pt-6">
-        <View className="h-11 flex-row items-center gap-2 rounded-xl border border-slate-300 bg-white px-3">
-          <Feather name="search" size={16} color="#94a3b8" />
-          <TextInput
-            className="flex-1 text-base text-slate-900"
-            placeholder="Search action, actor or target"
-            value={search}
-            onChangeText={setSearch}
-            autoCapitalize="none"
-          />
-        </View>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View className="flex-row gap-2">
-            {groups.map((option) => {
-              const selected = group === option.value;
-              return (
-                <Pressable
-                  key={option.label}
-                  onPress={() => setGroup(option.value)}
-                  className={`rounded-full border px-3.5 py-2 ${selected ? "border-brand-700 bg-brand-700" : "border-slate-300 bg-white"}`}
-                >
-                  <Text className={`text-sm font-medium ${selected ? "text-white" : "text-slate-700"}`}>{option.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-      </View>
-
-      {entries.isPending ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator color="#1d4ed8" />
-        </View>
-      ) : entries.isError ? (
-        <View className="flex-1 items-center justify-center gap-4 px-6">
-          <Text className="text-center text-sm text-slate-600">{isNormalizedApiError(entries.error) ? entries.error.message : "Something went wrong."}</Text>
-          <Pressable onPress={() => entries.refetch()} className="h-11 items-center justify-center rounded-xl bg-brand-700 px-5 active:bg-brand-800">
-            <Text className="text-sm font-semibold text-white">Try again</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <FlashList
-          data={items}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <View className="px-5 py-1.5">
-              <EntryRow entry={item} />
-            </View>
-          )}
-          contentContainerStyle={{ paddingVertical: 16 }}
-          refreshing={entries.isRefetching && !entries.isFetchingNextPage}
-          onRefresh={() => entries.refetch()}
-          onEndReachedThreshold={0.4}
-          onEndReached={() => {
-            if (entries.hasNextPage && !entries.isFetchingNextPage) entries.fetchNextPage();
-          }}
-          ListEmptyComponent={
-            <View className="mx-5">
-              <EmptyState icon="search" title="No matching entries" description="Try a different search term or filter." />
-            </View>
-          }
-          ListFooterComponent={entries.isFetchingNextPage ? <ActivityIndicator className="py-4" color="#1d4ed8" /> : null}
-        />
-      )}
-    </AppScreen>
-  );
+  }, [value, delayMs]);
+  return debounced;
 }
 
-function EntryRow({ entry }: { entry: AuditLogEntry }) {
+/**
+ * Audit Log — `GET /admin/audit-logs` (`Admin\AuditLogController::index()`),
+ * `audit.view`-gated, read-only. Searchable + action-group-filterable,
+ * paginated via `FlashList` + `useInfiniteQuery`, same shape as the Users
+ * list (`(admin)/users/index.tsx`). No detail screen — each row already
+ * shows actor/action/target/reason/date directly, and entries are never
+ * editable per the backend controller's own doc comment.
+ */
+export default function AdminAuditLogScreen() {
+  const router = useRouter();
+  const [search, setSearch] = useState('');
+  const [groupOption, setGroupOption] = useState<GroupOption>('All');
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
+  const auditLog = useAdminAuditLogQuery(debouncedSearch, GROUP_TO_QUERY[groupOption]);
+
+  const rows = useMemo(() => auditLog.data?.pages.flatMap((page) => page.items) ?? [], [auditLog.data]);
+
   return (
-    <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-      <Text className="text-sm font-semibold text-slate-900">{entry.action}</Text>
-      <Text className="mt-0.5 text-xs text-slate-500">
-        {entry.actorLabel} · {entry.targetLabel}
-      </Text>
-      {entry.reason ? <Text className="mt-1.5 text-xs text-slate-600">{entry.reason}</Text> : null}
-      <Text className="mt-1.5 text-xs text-slate-400">{entry.occurredAt}</Text>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Audit Log" onBack={() => router.back()} />
+
+      <View className="px-5 pb-3 pt-4">
+        <InputField placeholder="Search action, actor, target, or reason" value={search} onChangeText={setSearch} returnKeyType="search" autoCorrect={false} />
+      </View>
+      <ChipTabs options={[...GROUP_OPTIONS]} value={groupOption} onChange={(value) => setGroupOption(value as GroupOption)} className="mb-2" />
+
+      {auditLog.isPending ? (
+        <View style={{ gap: 12 }} className="px-5">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </View>
+      ) : auditLog.isError ? (
+        auditLog.error.code === API_ERROR_CODES.forbidden ? (
+          <EmptyState icon="lock" title="No access" description="You don't have permission to view the audit log." />
+        ) : (
+          <View className="flex-1 items-center justify-center px-8">
+            <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+              {auditLog.error.message}
+            </AppText>
+            <Button label="Try again" onPress={() => auditLog.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+          </View>
+        )
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon="shield"
+          title="No entries found"
+          description={debouncedSearch || groupOption !== 'All' ? 'Try a different search or filter.' : 'Actions taken across the platform will show up here.'}
+          action={debouncedSearch ? { label: 'Clear search', onPress: () => setSearch('') } : undefined}
+        />
+      ) : (
+        <FlashList<AdminAuditLogEntry>
+          data={rows}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 32 }}
+          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+          onEndReachedThreshold={0.4}
+          onEndReached={() => {
+            if (auditLog.hasNextPage && !auditLog.isFetchingNextPage) void auditLog.fetchNextPage();
+          }}
+          ListFooterComponent={auditLog.isFetchingNextPage ? <ActivityIndicator color={COLORS.accent[600]} style={{ marginVertical: 16 }} /> : null}
+          renderItem={({ item }) => (
+            <Card variant="standard">
+              <View className="flex-row items-start justify-between" style={{ gap: 8 }}>
+                <AppText variant="body-emphasis" className="flex-1" numberOfLines={2}>
+                  {item.action}
+                </AppText>
+                <AppText variant="caption" numeric className="text-text-muted">
+                  {formatDate(item.occurredAt)} · {formatTime(item.occurredAt)}
+                </AppText>
+              </View>
+              <AppText variant="caption" className="mt-1 text-text-secondary" numberOfLines={1}>
+                {item.actorLabel} → {item.targetLabel}
+              </AppText>
+              {item.reason ? (
+                <AppText variant="caption" className="mt-2 text-text-muted" numberOfLines={2}>
+                  {item.reason}
+                </AppText>
+              ) : null}
+            </Card>
+          )}
+        />
+      )}
     </View>
   );
 }

@@ -1,378 +1,580 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, Text, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AppScreen } from "@/components/app-screen";
-import { Button } from "@/components/button";
-import { ChipGroup } from "@/components/chip-group";
-import { DangerZone } from "@/components/danger-zone";
-import { EmptyState } from "@/components/empty-state";
-import { MetricTile } from "@/components/metric-tile";
-import { DetailSkeleton } from "@/components/skeleton";
-import { StatusBadge } from "@/components/status-badge";
-import { TextField } from "@/components/text-field";
-import { isNormalizedApiError } from "@/lib/api/contracts";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { SelectableChip, StatusPill, type StatusTone } from '@/components/ui/badge';
+import { BottomSheet } from '@/components/ui/bottom-sheet';
+import { Button } from '@/components/ui/button';
+import { Card, InsetGroup } from '@/components/ui/card';
+import { InputField } from '@/components/ui/input';
+import { ListRow } from '@/components/ui/list-row';
+import { SkeletonBlock } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
 import {
-  archiveAdminUser,
-  fetchAdminUserDetail,
-  performAdminUserAction,
-  updateAdminUser,
-  type AdminUserAction,
-  type UpdateAdminUserInput,
-} from "@/lib/data/admin";
-import { confirmDestructive } from "@/lib/ui/confirm";
+  useAdminUserActionMutation,
+  useAdminUserQuery,
+  useArchiveAdminUserMutation,
+  useUpdateAdminUserMutation,
+} from '@/hooks/use-admin-users';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import type { ApiAdminUserActionType } from '@/lib/data/api-dtos';
+import { useSessionStore } from '@/lib/auth/session-store';
+import { formatDate } from '@/lib/data/format';
+import type { AdminRole, AdminUserDetail, AdminUserStatus } from '@/types/lms';
 
-const roleOptions: { value: UpdateAdminUserInput["primaryRole"]; label: string }[] = [
-  { value: "student", label: "Student" },
-  { value: "teacher", label: "Teacher" },
-  { value: "staff", label: "Staff" },
-  { value: "admin", label: "Admin" },
-  { value: "super_admin", label: "Super Admin" },
+const STATUS_TONE: Record<AdminUserStatus, StatusTone> = {
+  active: 'success',
+  suspended: 'danger',
+  pending: 'warning',
+};
+
+const STATUS_LABEL: Record<AdminUserStatus, string> = {
+  active: 'Active',
+  suspended: 'Suspended',
+  pending: 'Pending',
+};
+
+const ROLE_LABEL: Record<AdminRole, string> = {
+  student: 'Student',
+  teacher: 'Teacher',
+  staff: 'Staff',
+  admin: 'Admin',
+  super_admin: 'Super Admin',
+};
+
+const ROLE_OPTIONS: { value: AdminRole; label: string }[] = [
+  { value: 'student', label: 'Student' },
+  { value: 'teacher', label: 'Teacher' },
+  { value: 'staff', label: 'Staff' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'super_admin', label: 'Super Admin' },
 ];
 
-export default function AdminUserDetailScreen() {
-  const { userId } = useLocalSearchParams<{ userId: string }>();
-  const router = useRouter();
-  const queryClient = useQueryClient();
+const ADMIN_TIER: AdminRole[] = ['admin', 'super_admin'];
 
-  const detail = useQuery({ queryKey: ["admin", "user", userId], queryFn: () => fetchAdminUserDetail(userId) });
+/** `Admin\UserController::action()`'s `status` result strings, surfaced by lookup rather than shown raw. */
+const ACTION_OUTCOME_LABEL: Record<string, string> = {
+  reset_link_sent: 'A password-reset link was emailed to the account.',
+  no_email_on_file: 'No email is on file — there is no address to send a reset link to.',
+  sessions_revoked: 'All active sessions were signed out.',
+  mfa_reset: 'Two-factor authentication was reset and all sessions were signed out.',
+  active: 'The account was reactivated.',
+  suspended: 'The account was suspended.',
+};
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [mobile, setMobile] = useState("");
-  const [role, setRole] = useState<UpdateAdminUserInput["primaryRole"]>("student");
-  const [initializedFor, setInitializedFor] = useState<string | null>(null);
-  const [profileNotice, setProfileNotice] = useState<{ tone: "success" | "danger"; message: string } | null>(null);
+const ACTION_LABEL: Record<ApiAdminUserActionType, string> = {
+  'password-reset': 'Send password-reset link',
+  'revoke-sessions': 'Sign out of all devices',
+  'mfa-reset': 'Reset two-factor authentication',
+  suspend: 'Suspend account',
+  reactivate: 'Reactivate account',
+};
 
-  const [reason, setReason] = useState("");
-  const [actionNotice, setActionNotice] = useState<{ tone: "success" | "danger"; message: string } | null>(null);
-  const [busyAction, setBusyAction] = useState<AdminUserAction | null>(null);
+const REASON_REQUIRED_ACTIONS: ApiAdminUserActionType[] = ['suspend', 'reactivate', 'mfa-reset'];
 
-  if (detail.data && initializedFor !== detail.data.user.id) {
-    setName(detail.data.user.name);
-    setEmail(detail.data.user.email ?? "");
-    setMobile(detail.data.user.mobile ?? "");
-    setRole(detail.data.user.primaryRole as UpdateAdminUserInput["primaryRole"]);
-    setInitializedFor(detail.data.user.id);
-  }
+const editSchema = z.object({
+  name: z.string().trim().min(2, 'At least 2 characters').max(120, 'Keep this under 120 characters'),
+  email: z.union([z.literal(''), z.string().trim().email('Enter a valid email').max(190, 'Keep this under 190 characters')]),
+  mobile: z.union([
+    z.literal(''),
+    z.string().trim().min(7, 'Enter a valid mobile number').max(20, 'Keep this under 20 characters').regex(/^\+?[0-9\s-]+$/, 'Digits only'),
+  ]),
+  primaryRole: z.enum(['student', 'teacher', 'staff', 'admin', 'super_admin']),
+  language: z.enum(['en', 'ne']),
+});
+type EditFormValues = z.infer<typeof editSchema>;
 
-  function refresh() {
-    queryClient.invalidateQueries({ queryKey: ["admin", "user", userId] });
-    queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
-  }
+const EDIT_SERVER_FIELD_MAP: Record<string, keyof EditFormValues> = {
+  name: 'name',
+  email: 'email',
+  mobile: 'mobile',
+  primary_role: 'primaryRole',
+  language: 'language',
+};
 
-  const saveProfile = useMutation({
-    mutationFn: () => updateAdminUser(userId, { name: name.trim(), email: email.trim() || null, mobile: mobile.trim() || null, primaryRole: role }),
-    onSuccess: () => {
-      setProfileNotice({ tone: "success", message: "Verified profile information was updated and audited." });
-      refresh();
+function EditDetailsSheet({
+  visible,
+  onClose,
+  user,
+  isSelf,
+  isSuperAdmin,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  user: AdminUserDetail['user'];
+  isSelf: boolean;
+  isSuperAdmin: boolean;
+}) {
+  const update = useUpdateAdminUserMutation(user.id);
+  const [formError, setFormError] = useState<string | null>(null);
+  const {
+    control,
+    handleSubmit,
+    setError,
+    watch,
+    formState: { errors, dirtyFields },
+  } = useForm<EditFormValues>({
+    resolver: zodResolver(editSchema),
+    defaultValues: {
+      name: user.name,
+      email: user.email ?? '',
+      mobile: user.mobile ?? '',
+      primaryRole: user.primaryRole,
+      language: 'en',
     },
-    onError: (err) => setProfileNotice({ tone: "danger", message: isNormalizedApiError(err) ? err.message : "The request could not be completed." }),
   });
 
-  const performAction = useMutation({
-    mutationFn: (action: AdminUserAction) => performAdminUserAction(userId, action, reason.trim() || undefined),
-    onMutate: (action) => setBusyAction(action),
-    onSuccess: () => {
-      setActionNotice({ tone: "success", message: "The server accepted the request and recorded the audit reason." });
-      setReason("");
-      refresh();
-    },
-    onError: (err) => setActionNotice({ tone: "danger", message: isNormalizedApiError(err) ? err.message : "The request could not be completed." }),
-    onSettled: () => setBusyAction(null),
-  });
+  const selectedRole = watch('primaryRole');
+  // An admin-tier actor editing their own account must not remove their own
+  // admin-tier role — `UserController::update()`'s `self_demotion_blocked`
+  // rule, gated here ahead of the round-trip rather than only after a 409.
+  const selfDemotionRisk = isSelf && ADMIN_TIER.includes(user.primaryRole) && !ADMIN_TIER.includes(selectedRole);
 
-  const archive = useMutation({
-    mutationFn: () => archiveAdminUser(userId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
-      router.back();
-    },
-    onError: (err) => {
-      Alert.alert("Account not archived", isNormalizedApiError(err) ? err.message : "The account could not be archived.");
-    },
-  });
-
-  function runAction(action: AdminUserAction, requiresReason: boolean) {
-    if (requiresReason && reason.trim().length < 5) {
-      setActionNotice({ tone: "danger", message: "Enter a short operational reason for this audited action." });
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
+    if (selfDemotionRisk) {
+      setFormError('You cannot remove your own administrator role.');
       return;
     }
-    setActionNotice(null);
-    performAction.mutate(action);
-  }
+    // Only fields the administrator actually changed are sent — `update()`
+    // treats `primary_role` as `sometimes`, but re-sending an *unchanged*
+    // admin/super-admin role would still trip `admin_role_assignment_blocked`
+    // for a non-Super-Admin editor if it were included every time.
+    const payload: Record<string, string> = {};
+    if (dirtyFields.name) payload.name = values.name;
+    if (dirtyFields.email) payload.email = values.email;
+    if (dirtyFields.mobile) payload.mobile = values.mobile;
+    if (dirtyFields.primaryRole) payload.primaryRole = values.primaryRole;
+    if (dirtyFields.language) payload.language = values.language;
 
-  function confirmAction(action: AdminUserAction, title: string, requiresReason: boolean) {
-    confirmDestructive(title, "This is an audited action, recorded with the reason above.", "Confirm", () => runAction(action, requiresReason));
-  }
+    if (Object.keys(payload).length === 0) {
+      onClose();
+      return;
+    }
 
-  if (detail.isPending) {
-    return (
-      <AppScreen edges={["bottom"]}>
-        <DetailSkeleton />
-      </AppScreen>
-    );
-  }
-
-  if (detail.isError) {
-    const message = isNormalizedApiError(detail.error) ? detail.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["bottom"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <View className="mt-4">
-          <Button label="Try again" onPress={() => detail.refetch()} fullWidth={false} />
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  const data = detail.data;
-  const isSuspended = data.user.status.toLowerCase().includes("suspend");
-
-  return (
-    <AppScreen edges={["bottom"]}>
-      <FlatList
-        data={data.enrollments}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-            <View className="flex-row items-start justify-between gap-2">
-              <Text className="flex-1 text-sm font-semibold text-slate-900">{item.courseTitle}</Text>
-              <StatusBadge label={item.status} tone={item.status === "active" ? "success" : "neutral"} />
-            </View>
-            <Text className="mt-0.5 text-xs text-slate-500">{item.batchTitle}</Text>
-            <Text className="mt-0.5 text-xs text-slate-500">
-              {item.basisLabel} · Access until {item.accessLabel}
-            </Text>
-          </View>
-        )}
-        contentContainerClassName="gap-3 px-5 py-6"
-        ListHeaderComponent={
-          <View className="mb-4 gap-4">
-            <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-              <View className="flex-row items-start justify-between gap-2">
-                <Text className="flex-1 text-lg font-bold text-slate-950">{data.user.name}</Text>
-                <StatusBadge label={data.user.status} tone={data.user.status === "active" ? "success" : "neutral"} />
-              </View>
-              <Text className="mt-1 text-xs text-slate-500">
-                {data.user.primaryRole}
-                {data.user.studentCode ? ` · ${data.user.studentCode}` : ""}
-              </Text>
-              {data.user.email ? <DetailRow icon="mail" value={data.user.email} /> : null}
-              {data.user.mobile ? <DetailRow icon="phone" value={data.user.mobile} /> : null}
-              <DetailRow icon="check-circle" value={data.user.emailVerified ? "Email verified" : "Email not verified"} />
-              {data.user.mfaEnabled ? <DetailRow icon="shield" value="Two-factor authentication enabled" /> : null}
-            </View>
-
-            <View className="flex-row flex-wrap gap-3">
-              <MetricTile label="Enrollments" value={data.metrics.activeEnrollments} />
-              <MetricTile label="Payments" value={data.metrics.approvedPayments} />
-              <MetricTile label="Progress %" value={data.metrics.learningProgressPercent} />
-            </View>
-
-            <View className="gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-              <Text className="text-base font-bold text-slate-950">Profile and role</Text>
-              <Text className="text-xs text-slate-500">Edit verified information. Laravel rechecks protected role assignments.</Text>
-
-              {profileNotice ? (
-                <View className={`rounded-xl p-3 ${profileNotice.tone === "success" ? "bg-success-100" : "bg-danger-100"}`}>
-                  <Text className={`text-sm ${profileNotice.tone === "success" ? "text-success-700" : "text-danger-700"}`}>{profileNotice.message}</Text>
-                </View>
-              ) : null}
-
-              <TextField label="Full name" value={name} onChangeText={setName} />
-              <TextField label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
-              <TextField label="Mobile" value={mobile} onChangeText={setMobile} keyboardType="phone-pad" />
-
-              <View className="gap-2">
-                <Text className="text-sm font-semibold text-slate-700">Primary role</Text>
-                <ChipGroup options={roleOptions} value={role} onChange={setRole} />
-              </View>
-
-              <Button
-                label="Save profile"
-                loadingLabel="Saving…"
-                loading={saveProfile.isPending}
-                disabled={name.trim().length < 3}
-                onPress={() => {
-                  setProfileNotice(null);
-                  saveProfile.mutate();
-                }}
-              />
-            </View>
-
-            <View className="gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-              <View className="flex-row items-center justify-between">
-                <Text className="text-base font-bold text-slate-950">Account controls</Text>
-                <StatusBadge label={data.user.status} tone={data.user.status === "active" ? "success" : "neutral"} />
-              </View>
-              <Text className="text-xs text-slate-500">Sensitive actions require authorization, identity checks and immutable audit entries.</Text>
-
-              {actionNotice ? (
-                <View className={`rounded-xl p-3 ${actionNotice.tone === "success" ? "bg-success-100" : "bg-danger-100"}`}>
-                  <Text className={`text-sm ${actionNotice.tone === "success" ? "text-success-700" : "text-danger-700"}`}>{actionNotice.message}</Text>
-                </View>
-              ) : null}
-
-              <View className="gap-2">
-                <Text className="text-sm font-semibold text-slate-700">Operational reason</Text>
-                <TextInput
-                  value={reason}
-                  onChangeText={setReason}
-                  multiline
-                  textAlignVertical="top"
-                  placeholder="Required for suspension, restoration and MFA reset"
-                  className="h-20 rounded-xl border border-slate-300 bg-white px-4 py-3 text-base text-slate-900"
-                  placeholderTextColor="#94a3b8"
-                  maxLength={500}
-                />
-              </View>
-
-              <ActionTile
-                icon="key"
-                title="Send password reset"
-                description="Sends a time-limited link to the verified email."
-                busy={busyAction === "password-reset"}
-                disabled={performAction.isPending}
-                onPress={() => runAction("password-reset", false)}
-              />
-              <ActionTile
-                icon="lock"
-                title="Revoke active sessions"
-                description="Ends existing browser and device sessions."
-                busy={busyAction === "revoke-sessions"}
-                disabled={performAction.isPending}
-                onPress={() => runAction("revoke-sessions", false)}
-              />
-              <ActionTile
-                icon="shield"
-                title="Reset MFA enrollment"
-                description="Requires identity verification and forced re-enrollment."
-                busy={busyAction === "mfa-reset"}
-                disabled={performAction.isPending}
-                onPress={() => confirmAction("mfa-reset", "Reset MFA enrollment for this account?", true)}
-              />
-              {isSuspended ? (
-                <ActionTile
-                  icon="user-check"
-                  title="Restore active access"
-                  description="Enrollment expiry and role policies still apply."
-                  busy={busyAction === "reactivate"}
-                  disabled={performAction.isPending}
-                  onPress={() => confirmAction("reactivate", "Restore active access for this account?", true)}
-                />
-              ) : (
-                <ActionTile
-                  icon="user-x"
-                  title="Suspend account"
-                  description="Blocks sign-in without deleting records."
-                  tone="danger"
-                  busy={busyAction === "suspend"}
-                  disabled={performAction.isPending}
-                  onPress={() => confirmAction("suspend", "Suspend this account?", true)}
-                />
-              )}
-
-              <View className="rounded-xl border border-danger-200 bg-danger-100 p-3">
-                <Text className="text-sm font-bold text-danger-700">Permanent deletion is intentionally unavailable</Text>
-                <Text className="mt-1 text-xs text-danger-700">
-                  Accounts linked to payments, attendance, attempts or audit history are never erased. The Archive control
-                  removes the account from active lists while keeping that history intact.
-                </Text>
-              </View>
-            </View>
-
-            {data.activity.length > 0 ? (
-              <View className="gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-                <Text className="text-base font-bold text-slate-950">Recent account activity</Text>
-                <View className="gap-3">
-                  {data.activity.map((entry) => (
-                    <View key={entry.id} className="border-l-2 border-slate-200 pl-3">
-                      <Text className="text-sm font-semibold text-slate-900">{entry.action}</Text>
-                      {entry.detail ? <Text className="mt-0.5 text-xs text-slate-500">{entry.detail}</Text> : null}
-                      <Text className="mt-0.5 text-xs text-slate-400">{entry.occurredAt}</Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-
-            <DangerZone
-              title="Archive this account"
-              description="The account is suspended and hidden from every list. Payment history, receipts and audit entries are kept intact."
-            >
-              <Button
-                label="Archive account"
-                loadingLabel="Archiving…"
-                loading={archive.isPending}
-                variant="danger"
-                icon="archive"
-                onPress={() =>
-                  confirmDestructive(
-                    "Archive this account?",
-                    "The account is suspended and hidden from every list, but its history is kept intact.",
-                    "Yes, archive it",
-                    () => archive.mutate(),
-                  )
-                }
-              />
-            </DangerZone>
-
-            {data.enrollments.length > 0 ? <Text className="text-sm font-bold text-slate-900">Enrollments</Text> : null}
-          </View>
+    try {
+      await update.mutateAsync(payload);
+      showToast('Details updated.', 'success');
+      onClose();
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = EDIT_SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) setError(formField, { message: messages[0] });
         }
-        ListEmptyComponent={<EmptyState icon="book-open" title="No enrollments on record" description="This account hasn't joined any course batch yet." />}
-      />
-    </AppScreen>
+        return;
+      }
+      // `self_demotion_blocked` (409) / `admin_role_assignment_blocked` (403) — verbatim, never paraphrased.
+      setFormError(apiError.message);
+    }
+  });
+
+  return (
+    <BottomSheet visible={visible} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <AppText variant="heading-sm" className="mb-4">
+          Edit details
+        </AppText>
+        <Controller
+          control={control}
+          name="name"
+          render={({ field }) => (
+            <InputField label="Full name" value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} error={errors.name?.message} maxLength={120} />
+          )}
+        />
+        <Controller
+          control={control}
+          name="email"
+          render={({ field }) => (
+            <InputField
+              containerClassName="mt-4"
+              label="Email"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.email?.message}
+              keyboardType="email-address"
+              autoCapitalize="none"
+            />
+          )}
+        />
+        <Controller
+          control={control}
+          name="mobile"
+          render={({ field }) => (
+            <InputField
+              containerClassName="mt-4"
+              label="Mobile"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.mobile?.message}
+              keyboardType="phone-pad"
+              maxLength={20}
+            />
+          )}
+        />
+        <View className="mt-4">
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Role
+          </AppText>
+          <Controller
+            control={control}
+            name="primaryRole"
+            render={({ field }) => (
+              <View className="flex-row flex-wrap" style={{ gap: 8 }}>
+                {ROLE_OPTIONS.map((role) => {
+                  const adminTierChip = ADMIN_TIER.includes(role.value);
+                  const disabled = (adminTierChip && !isSuperAdmin && role.value !== user.primaryRole) || (isSelf && ADMIN_TIER.includes(user.primaryRole) && !adminTierChip);
+                  return (
+                    <SelectableChip
+                      key={role.value}
+                      label={role.label}
+                      selected={field.value === role.value}
+                      onPress={disabled ? undefined : () => field.onChange(role.value)}
+                      className={disabled ? 'opacity-40' : ''}
+                    />
+                  );
+                })}
+              </View>
+            )}
+          />
+          {isSelf && ADMIN_TIER.includes(user.primaryRole) ? (
+            <AppText variant="caption" className="mt-2 text-text-secondary">
+              You cannot remove your own administrator role.
+            </AppText>
+          ) : !isSuperAdmin ? (
+            <AppText variant="caption" className="mt-2 text-text-secondary">
+              Only a Super Admin can grant an Admin or Super Admin role.
+            </AppText>
+          ) : null}
+        </View>
+        <View className="mt-4">
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Preferred language
+          </AppText>
+          <Controller
+            control={control}
+            name="language"
+            render={({ field }) => (
+              <View className="flex-row" style={{ gap: 8 }}>
+                <SelectableChip label="English" selected={field.value === 'en'} onPress={() => field.onChange('en')} />
+                <SelectableChip label="नेपाली" selected={field.value === 'ne'} onPress={() => field.onChange('ne')} />
+              </View>
+            )}
+          />
+        </View>
+        {formError ? (
+          <AppText variant="body" className="mt-3 text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Save changes" className="mt-5" onPress={onSubmit} loading={update.isPending} disabled={selfDemotionRisk} />
+        <Button label="Cancel" variant="secondary" className="mb-2 mt-3" onPress={onClose} disabled={update.isPending} />
+      </ScrollView>
+    </BottomSheet>
   );
 }
 
-function ActionTile({
-  icon,
-  title,
-  description,
-  onPress,
-  busy,
-  disabled,
-  tone = "outline",
+const actionSheetSchema = z.object({
+  action: z.enum(['password-reset', 'revoke-sessions', 'mfa-reset', 'suspend', 'reactivate']),
+  reason: z.string().trim().max(500, 'Keep this under 500 characters').optional(),
+});
+type ActionSheetValues = z.infer<typeof actionSheetSchema>;
+
+function AccountActionSheet({
+  visible,
+  onClose,
+  userId,
+  status,
+  isSelf,
 }: {
-  icon: keyof typeof Feather.glyphMap;
-  title: string;
-  description: string;
-  onPress: () => void;
-  busy: boolean;
-  disabled: boolean;
-  tone?: "outline" | "danger";
+  visible: boolean;
+  onClose: () => void;
+  userId: string;
+  status: AdminUserStatus;
+  isSelf: boolean;
 }) {
+  const action = useAdminUserActionMutation(userId);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const availableActions: ApiAdminUserActionType[] = [
+    'password-reset',
+    'revoke-sessions',
+    ...(isSelf ? [] : (['mfa-reset'] as ApiAdminUserActionType[])),
+    ...(status === 'suspended' ? (['reactivate'] as ApiAdminUserActionType[]) : isSelf ? [] : (['suspend'] as ApiAdminUserActionType[])),
+  ];
+
+  const {
+    control,
+    handleSubmit,
+    reset,
+    setError,
+    watch,
+    formState: { errors },
+  } = useForm<ActionSheetValues>({
+    resolver: zodResolver(actionSheetSchema),
+    defaultValues: { action: availableActions[0] ?? 'password-reset', reason: '' },
+  });
+
+  const selectedAction = watch('action');
+  const reasonRequired = REASON_REQUIRED_ACTIONS.includes(selectedAction);
+
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
+    if (reasonRequired && !values.reason?.trim()) {
+      setError('reason', { message: 'An operational reason is required for this action.' });
+      return;
+    }
+    try {
+      const outcome = await action.mutateAsync({ action: values.action, reason: values.reason || undefined });
+      showToast(ACTION_OUTCOME_LABEL[outcome.status] ?? 'Done.', 'success');
+      reset();
+      onClose();
+    } catch (error) {
+      // `reason_required` (422) / `self_action_blocked`, `user_has_active_access`,
+      // `user_is_sole_batch_teacher` (all 409) — surfaced verbatim.
+      setFormError((error as NormalizedApiError).message);
+    }
+  });
+
+  if (availableActions.length === 0) return null;
+
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      className={`flex-row items-start gap-3 rounded-xl border p-3.5 disabled:opacity-60 ${
-        tone === "danger" ? "border-danger-700 bg-danger-700 active:opacity-90" : "border-slate-300 bg-white active:bg-slate-50"
-      }`}
-    >
-      {busy ? (
-        <ActivityIndicator color={tone === "danger" ? "#fff" : "#1d4ed8"} />
-      ) : (
-        <Feather name={icon} size={18} color={tone === "danger" ? "#fff" : "#1d4ed8"} />
-      )}
-      <View className="flex-1">
-        <Text className={`text-sm font-semibold ${tone === "danger" ? "text-white" : "text-slate-900"}`}>{title}</Text>
-        <Text className={`mt-0.5 text-xs ${tone === "danger" ? "text-white/80" : "text-slate-500"}`}>{description}</Text>
-      </View>
-    </Pressable>
+    <BottomSheet visible={visible} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <AppText variant="heading-sm" className="mb-4">
+          Account actions
+        </AppText>
+        <Controller
+          control={control}
+          name="action"
+          render={({ field }) => (
+            <View style={{ gap: 8 }}>
+              {availableActions.map((option) => (
+                <SelectableChip key={option} label={ACTION_LABEL[option]} selected={field.value === option} onPress={() => field.onChange(option)} />
+              ))}
+            </View>
+          )}
+        />
+        <Controller
+          control={control}
+          name="reason"
+          render={({ field }) => (
+            <InputField
+              containerClassName="mt-4"
+              label={reasonRequired ? 'Reason (required)' : 'Reason (optional)'}
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.reason?.message}
+              multiline
+              maxLength={500}
+              placeholder="Why is this needed? (audited)"
+            />
+          )}
+        />
+        {formError ? (
+          <AppText variant="body" className="mt-3 text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Submit" className="mt-4" onPress={onSubmit} loading={action.isPending} />
+        <Button label="Never mind" variant="secondary" className="mb-2 mt-3" onPress={onClose} disabled={action.isPending} />
+      </ScrollView>
+    </BottomSheet>
   );
 }
 
-function DetailRow({ icon, value }: { icon: keyof typeof Feather.glyphMap; value: string }) {
+function ArchiveSheet({ visible, onClose, userId, onArchived }: { visible: boolean; onClose: () => void; userId: string; onArchived: () => void }) {
+  const archive = useArchiveAdminUserMutation(userId);
+  const [reason, setReason] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  async function handleConfirm() {
+    setFormError(null);
+    try {
+      const result = await archive.mutateAsync(reason.trim() || undefined);
+      showToast(result.message, 'success');
+      onArchived();
+    } catch (error) {
+      // `cannot_archive_self` / `last_administrator` / `user_has_active_access` /
+      // `user_is_sole_batch_teacher` (all 409) — surfaced verbatim.
+      setFormError((error as NormalizedApiError).message);
+    }
+  }
+
   return (
-    <View className="mt-2 flex-row items-center gap-2">
-      <Feather name={icon} size={14} color="#64748b" />
-      <Text className="text-sm text-slate-700">{value}</Text>
+    <BottomSheet visible={visible} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <AppText variant="heading-sm" className="mb-2">
+          Archive account
+        </AppText>
+        <AppText variant="body" className="mb-4 text-text-secondary">
+          This is a soft, reversible archive — not a permanent delete. Payment history and audit entries are unaffected, and support can restore the account later.
+        </AppText>
+        <InputField label="Reason (optional)" value={reason} onChangeText={setReason} multiline maxLength={500} placeholder="Why is this account being archived? (audited)" />
+        {formError ? (
+          <AppText variant="body" className="mt-3 text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+        <Button label="Archive account" variant="destructive" className="mt-4" onPress={handleConfirm} loading={archive.isPending} />
+        <Button label="Cancel" variant="secondary" className="mb-2 mt-3" onPress={onClose} disabled={archive.isPending} />
+      </ScrollView>
+    </BottomSheet>
+  );
+}
+
+/**
+ * User detail — `GET /admin/users/{user}` (`Admin\UserController::show()`).
+ * Every account-lifecycle action from `action()`/`destroy()` lives behind
+ * its own confirm sheet (mirrors the Staff Student detail's
+ * "Account assistance" sheet pattern), each requiring a reason exactly
+ * where the backend does, with every named error code surfaced verbatim.
+ */
+export default function AdminUserDetailScreen() {
+  const router = useRouter();
+  const { userId } = useLocalSearchParams<{ userId: string }>();
+  const currentUser = useSessionStore((state) => state.user);
+  const roles = useSessionStore((state) => state.roles);
+  const isSuperAdmin = roles.map((role) => role.toLowerCase()).includes('super_admin');
+  const detail = useAdminUserQuery(userId);
+  const [editOpen, setEditOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+
+  if (!userId) return null;
+
+  const isSelf = currentUser?.id === userId;
+
+  return (
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="User" onBack={() => router.back()} trailingIcon="edit-2" onPressTrailing={() => setEditOpen(true)} />
+
+      {detail.isPending ? (
+        <View style={{ gap: 16 }} className="px-5 pt-4">
+          <SkeletonBlock width="100%" height={120} radius={22} />
+          <SkeletonBlock width="100%" height={160} radius={16} />
+        </View>
+      ) : detail.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {detail.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => detail.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 20, gap: 16 }}>
+          <Card variant="hero">
+            <View className="flex-row items-start justify-between">
+              <View className="flex-1 pr-3">
+                <AppText variant="heading-sm" numberOfLines={2}>
+                  {detail.data.user.name}
+                </AppText>
+                <AppText variant="caption" className="mt-0.5">
+                  {ROLE_LABEL[detail.data.user.primaryRole]}
+                  {detail.data.user.studentCode ? ` · ${detail.data.user.studentCode}` : ''}
+                </AppText>
+              </View>
+              <StatusPill label={STATUS_LABEL[detail.data.user.status]} tone={STATUS_TONE[detail.data.user.status]} />
+            </View>
+            <View className="mt-3" style={{ gap: 2 }}>
+              <AppText variant="body" className="text-text-secondary">
+                {detail.data.user.email ?? 'No email on file'}
+              </AppText>
+              <AppText variant="body" className="text-text-secondary">
+                {detail.data.user.mobile ?? 'No mobile on file'}
+              </AppText>
+            </View>
+            <View className="mt-3 flex-row" style={{ gap: 8 }}>
+              <StatusPill label={detail.data.user.mfaEnabled ? '2FA on' : '2FA off'} tone={detail.data.user.mfaEnabled ? 'success' : 'info'} />
+              <StatusPill label={detail.data.user.emailVerified ? 'Email verified' : 'Email unverified'} tone={detail.data.user.emailVerified ? 'success' : 'warning'} />
+            </View>
+          </Card>
+
+          <InsetGroup>
+            <ListRow title="Active enrollments" trailing={<AppText variant="body" numeric>{detail.data.metrics.activeEnrollments}</AppText>} />
+            <ListRow title="Approved payments" trailing={<AppText variant="body" numeric>{detail.data.metrics.approvedPayments}</AppText>} />
+            <ListRow title="Learning progress" trailing={<AppText variant="body" numeric>{detail.data.metrics.learningProgressPercent}%</AppText>} />
+            <ListRow title="Last sign-in" trailing={<AppText variant="body">{detail.data.metrics.lastSignInLabel}</AppText>} />
+          </InsetGroup>
+
+          {detail.data.enrollments.length > 0 ? (
+            <View>
+              <AppText variant="heading" className="mb-3">
+                Enrollments
+              </AppText>
+              <InsetGroup>
+                {detail.data.enrollments.map((enrollment) => (
+                  <ListRow
+                    key={enrollment.id}
+                    title={enrollment.courseTitle}
+                    subtitle={`${enrollment.batchTitle} · ${enrollment.basisLabel}`}
+                    trailing={<AppText variant="caption">{enrollment.status}</AppText>}
+                  />
+                ))}
+              </InsetGroup>
+            </View>
+          ) : null}
+
+          {detail.data.activity.length > 0 ? (
+            <View>
+              <AppText variant="heading" className="mb-3">
+                Recent activity
+              </AppText>
+              <InsetGroup>
+                {detail.data.activity.map((entry) => (
+                  <ListRow
+                    key={entry.id}
+                    title={entry.action}
+                    subtitle={entry.detail || undefined}
+                    titleNumberOfLines={2}
+                    trailing={
+                      <AppText variant="caption" className="text-text-muted">
+                        {formatDate(entry.occurredAt)}
+                      </AppText>
+                    }
+                  />
+                ))}
+              </InsetGroup>
+            </View>
+          ) : null}
+
+          <View style={{ gap: 10 }}>
+            <Button label="Account actions" variant="secondary" onPress={() => setActionsOpen(true)} />
+            {isSelf ? (
+              <AppText variant="caption" className="text-center text-text-secondary">
+                You cannot archive your own account.
+              </AppText>
+            ) : (
+              <Button label="Archive account" variant="destructive-outline" onPress={() => setArchiveOpen(true)} />
+            )}
+          </View>
+        </ScrollView>
+      )}
+
+      {detail.data ? (
+        <>
+          <EditDetailsSheet visible={editOpen} onClose={() => setEditOpen(false)} user={detail.data.user} isSelf={isSelf} isSuperAdmin={isSuperAdmin} />
+          <AccountActionSheet visible={actionsOpen} onClose={() => setActionsOpen(false)} userId={userId} status={detail.data.user.status} isSelf={isSelf} />
+          <ArchiveSheet
+            visible={archiveOpen}
+            onClose={() => setArchiveOpen(false)}
+            userId={userId}
+            onArchived={() => {
+              setArchiveOpen(false);
+              router.back();
+            }}
+          />
+        </>
+      ) : null}
     </View>
   );
 }

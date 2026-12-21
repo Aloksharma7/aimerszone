@@ -1,301 +1,240 @@
-import { api } from "@/lib/api/client";
-import type { ApiResponse, PaginatedResponse } from "@/lib/api/contracts";
-import type {
-  ApiAdjustmentQueue,
-  ApiCategoryOption,
-  ApiCourseOption,
-  ApiLedgerReceiptQueue,
-  ApiPaymentDetail,
-  ApiPaymentMethodOption,
-  ApiPaymentQueueItem,
-  ApiRefundQueue,
-  ApiStaffStudent,
-  ApiSupportAssignee,
-  ApiSupportQueue,
-  ApiSupportTicketDetail,
-} from "@/lib/data/api-dtos";
-import {
-  mapAdjustmentQueue,
-  mapCategoryOption,
-  mapCourseOption,
-  mapLedgerReceiptQueue,
-  mapPaymentDetail,
-  mapPaymentMethodOption,
-  mapPaymentQueueItem,
-  mapRefundQueue,
-  mapStaffStudent,
-  mapSupportQueue,
-  mapSupportTicketDetail,
-} from "@/lib/data/staff-adapters";
-import type {
-  AdjustmentQueue,
-  CategoryOption,
-  CourseOption,
-  LedgerReceiptQueue,
-  PaymentDetail,
-  PaymentMethodOption,
-  PaymentQueueItem,
-  RefundQueue,
-  StaffStudent,
-  SupportAssignee,
-  SupportQueue,
-  SupportTicketDetail,
-} from "@/types/lms";
-import type { CapturedProof } from "@/components/proof-capture";
+/**
+ * `/staff/*` — the enrollment-office portal. Verified directly against
+ * `Api/V1/Staff/{StudentController,EnrollmentController,PaymentSubmissionController,CourseController}.php`
+ * on the backend (no API-CONTRACT.md/DESIGN-SYSTEM.md entry exists for this
+ * portal yet — Student was the only one those docs cover). One function per
+ * API area, called only from `src/hooks/use-staff-*.ts`, mirroring the
+ * pattern in `src/lib/data/teacher.ts`.
+ *
+ * Out of scope here (a different route prefix / permission split, per the
+ * backend's own `PaymentPolicy`): approving/rejecting payments, refunds,
+ * and anything under `/accounting/*`.
+ */
+import { apiFetch } from '@/lib/api/client';
 
-export type StudentsPage = { items: StaffStudent[]; nextPage: number | null; total: number };
+import type {
+  ApiStaffCourseDetailResponse,
+  ApiStaffCourseListResponse,
+  ApiStaffEnrollmentCancelPayload,
+  ApiStaffEnrollmentCancelResponse,
+  ApiStaffEnrollmentDetailResponse,
+  ApiStaffEnrollmentListResponse,
+  ApiStaffPaymentMethodListResponse,
+  ApiStaffPaymentNotifyPayload,
+  ApiStaffPaymentNotifyResponse,
+  ApiStaffPaymentProofResponse,
+  ApiStaffPaymentSubmissionCreateFields,
+  ApiStaffPaymentSubmissionCreateResponse,
+  ApiStaffPaymentSubmissionDetailResponse,
+  ApiStaffPaymentSubmissionListResponse,
+  ApiStaffStudentCreatePayload,
+  ApiStaffStudentCreateResponse,
+  ApiStaffStudentDetailResponse,
+  ApiStaffStudentListResponse,
+  ApiStaffSupportActionPayload,
+  ApiStaffSupportActionResponse,
+} from './api-dtos';
 
-export async function fetchStaffStudentsPage(page: number, query?: string): Promise<StudentsPage> {
-  const q = query ? `&q=${encodeURIComponent(query)}` : "";
-  const response = await api.get<PaginatedResponse<ApiStaffStudent>>(`/api/v1/staff/students?page=${page}${q}`);
-  return {
-    items: response.data.map(mapStaffStudent),
-    nextPage: response.meta.current_page < response.meta.last_page ? response.meta.current_page + 1 : null,
-    total: response.meta.total,
-  };
+/* -------------------------------------------------------------------- */
+/* Students                                                              */
+/* -------------------------------------------------------------------- */
+
+export type FetchStaffStudentsParams = {
+  q?: string;
+  status?: string;
+  page?: number;
+};
+
+/** `GET /staff/students` — searchable (`?q=`), status-filterable, paginated. */
+export function fetchStaffStudents(params: FetchStaffStudentsParams = {}) {
+  const query = new URLSearchParams();
+  if (params.q) query.set('q', params.q);
+  if (params.status) query.set('status', params.status);
+  if (params.page) query.set('page', String(params.page));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return apiFetch<ApiStaffStudentListResponse>(`/staff/students${suffix}`);
 }
 
-export async function fetchStaffStudentDetail(studentId: string): Promise<StaffStudent> {
-  const response = await api.get<ApiResponse<ApiStaffStudent>>(`/api/v1/staff/students/${studentId}`);
-  return mapStaffStudent(response.data);
+export function fetchStaffStudent(studentId: string) {
+  return apiFetch<ApiStaffStudentDetailResponse>(`/staff/students/${studentId}`);
 }
 
-export type NewStudentInput = {
+export type CreateStaffStudentPayload = {
   name: string;
   mobile: string;
   email?: string;
-  passwordSetupMethod: "link" | "temporary";
+  preferredLanguage?: 'en' | 'ne';
+  passwordSetupMethod: 'link' | 'temporary';
+  inquiry?: string;
+  internalNote?: string;
 };
 
-export async function createStaffStudent(input: NewStudentInput): Promise<{ id: string; studentCode: string | null; temporaryPassword: string | null }> {
-  const response = await api.post<ApiResponse<{ id: string; student_code: string | null; temporary_password?: string }>>("/api/v1/staff/students", {
-    name: input.name,
-    mobile: input.mobile,
-    email: input.email || undefined,
-    password_setup_method: input.passwordSetupMethod,
-  });
-  return { id: response.data.id, studentCode: response.data.student_code, temporaryPassword: response.data.temporary_password ?? null };
-}
-
-export type PaymentsPage = { items: PaymentQueueItem[]; nextPage: number | null; total: number };
-
-export async function fetchPaymentQueuePage(page: number, status?: string): Promise<PaymentsPage> {
-  const filter = status ? `&status=${status}` : "";
-  const response = await api.get<PaginatedResponse<ApiPaymentQueueItem>>(`/api/v1/accounting/payments?page=${page}${filter}`);
-  return {
-    items: response.data.map(mapPaymentQueueItem),
-    nextPage: response.meta.current_page < response.meta.last_page ? response.meta.current_page + 1 : null,
-    total: response.meta.total,
+/** `POST /staff/students` — 201; a `temporary_password` in the response (when that setup method was chosen) is shown exactly once, never re-fetchable. */
+export function createStaffStudent(payload: CreateStaffStudentPayload) {
+  const body: ApiStaffStudentCreatePayload = {
+    name: payload.name,
+    mobile: payload.mobile,
+    email: payload.email || undefined,
+    preferred_language: payload.preferredLanguage,
+    password_setup_method: payload.passwordSetupMethod,
+    inquiry: payload.inquiry || undefined,
+    internal_note: payload.internalNote || undefined,
   };
+  return apiFetch<ApiStaffStudentCreateResponse>('/staff/students', { method: 'POST', body });
 }
 
-export async function fetchPaymentDetail(paymentId: string): Promise<PaymentDetail> {
-  const response = await api.get<ApiResponse<ApiPaymentDetail>>(`/api/v1/accounting/payments/${paymentId}`);
-  return mapPaymentDetail(response.data);
+export type StaffSupportActionInput = {
+  action: 'password-reset' | 'contact-correction' | 'revoke-sessions';
+  reason: string;
+};
+
+/** `POST /staff/students/{student}/support-actions` — password-reset | contact-correction | revoke-sessions, each audited with a required reason. */
+export function submitStaffSupportAction(studentId: string, payload: StaffSupportActionInput) {
+  const body: ApiStaffSupportActionPayload = { action: payload.action, reason: payload.reason };
+  return apiFetch<ApiStaffSupportActionResponse>(`/staff/students/${studentId}/support-actions`, { method: 'POST', body });
 }
 
-export async function fetchPaymentProofUrl(paymentId: string): Promise<{ url: string }> {
-  const response = await api.post<ApiResponse<{ url: string; expires_at: string }>>(`/api/v1/accounting/payments/${paymentId}/proof`);
-  return { url: response.data.url };
+/* -------------------------------------------------------------------- */
+/* Enrollments                                                          */
+/* -------------------------------------------------------------------- */
+
+export type FetchStaffEnrollmentsParams = {
+  status?: string;
+  batchId?: string;
+  page?: number;
+};
+
+/** `GET /staff/enrollments` — filterable by `status`/`batch_id`, paginated. */
+export function fetchStaffEnrollments(params: FetchStaffEnrollmentsParams = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.batchId) query.set('batch_id', params.batchId);
+  if (params.page) query.set('page', String(params.page));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return apiFetch<ApiStaffEnrollmentListResponse>(`/staff/enrollments${suffix}`);
 }
 
-export async function decidePayment(paymentId: string, decision: "approve" | "reject" | "flag", reason?: string): Promise<{ status: string; message: string }> {
-  const response = await api.post<ApiResponse<{ status: string; message: string }>>(`/api/v1/accounting/payments/${paymentId}/decision`, {
-    decision,
-    reason,
-  });
-  return response.data;
+export function fetchStaffEnrollment(enrollmentId: string) {
+  return apiFetch<ApiStaffEnrollmentDetailResponse>(`/staff/enrollments/${enrollmentId}`);
 }
 
-export async function fetchStaffCourseOptions(): Promise<CourseOption[]> {
-  const response = await api.get<PaginatedResponse<ApiCourseOption>>("/api/v1/staff/courses?per_page=100");
-  return response.data.map(mapCourseOption);
+/**
+ * `POST /staff/enrollments/{enrollment}/cancel` — the everyday "remove this
+ * seat" action; 409 `already_cancelled` if it's already cancelled. The
+ * permanent `destroy()` escape hatch is deliberately never wired up here —
+ * the backend's own docblock frames it as a rare, dangerous action, not a
+ * normal staff one (it also 409s `enrollment_has_payment` whenever a real
+ * payment is behind the seat, which is true for most real enrollments).
+ */
+export function cancelStaffEnrollment(enrollmentId: string, reason: string) {
+  const body: ApiStaffEnrollmentCancelPayload = { reason };
+  return apiFetch<ApiStaffEnrollmentCancelResponse>(`/staff/enrollments/${enrollmentId}/cancel`, { method: 'POST', body });
 }
 
-export async function fetchPaymentMethodOptions(): Promise<PaymentMethodOption[]> {
-  const response = await api.get<ApiResponse<ApiPaymentMethodOption[]>>("/api/v1/public/payment-methods");
-  return response.data.map(mapPaymentMethodOption);
+/* -------------------------------------------------------------------- */
+/* Payment submissions — the enroll flow                                */
+/* -------------------------------------------------------------------- */
+
+export type FetchStaffPaymentSubmissionsParams = {
+  status?: string;
+  page?: number;
+};
+
+/** `GET /staff/payment-submissions` — payments *this staff member has captured*, not the accounting review queue (a different permission/portal). */
+export function fetchStaffPaymentSubmissions(params: FetchStaffPaymentSubmissionsParams = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.page) query.set('page', String(params.page));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return apiFetch<ApiStaffPaymentSubmissionListResponse>(`/staff/payment-submissions${suffix}`);
 }
 
-export type EnrollSubmission = {
+export function fetchStaffPaymentSubmission(paymentId: string) {
+  return apiFetch<ApiStaffPaymentSubmissionDetailResponse>(`/staff/payment-submissions/${paymentId}`);
+}
+
+export type CreateStaffPaymentSubmissionPayload = {
   studentId: string;
   courseId: string;
   batchId?: string;
-  paymentMethodId: string;
+  paymentMethod: string;
   amountNpr: number;
   payerName: string;
   transactionReference?: string;
   paymentDate: string;
   internalNote?: string;
-  proof: { uri: string; name: string; type: string } | null;
+  status: 'draft' | 'submitted';
+  proof?: { uri: string; fileName: string; mimeType: string };
 };
 
-export async function submitStaffEnrollment(input: EnrollSubmission): Promise<{ id: string; status: string }> {
+/**
+ * `POST /staff/payment-submissions` — multipart (`proof` is required only
+ * when `status: 'submitted'`; a `draft` capture can be parked without one).
+ * `amount_npr: 0` is a real, valid value (a genuine fee waiver), never
+ * treated as "empty" client-side.
+ */
+export function createStaffPaymentSubmission(payload: CreateStaffPaymentSubmissionPayload) {
   const form = new FormData();
-  form.append("student_id", input.studentId);
-  form.append("course_id", input.courseId);
-  if (input.batchId) form.append("batch_id", input.batchId);
-  form.append("payment_method", input.paymentMethodId);
-  form.append("amount_npr", String(input.amountNpr));
-  form.append("payer_name", input.payerName);
-  if (input.transactionReference) form.append("transaction_reference", input.transactionReference);
-  form.append("payment_date", input.paymentDate);
-  if (input.internalNote) form.append("internal_note", input.internalNote);
-  form.append("status", "submitted");
-  if (input.proof) {
-    // React Native's fetch expects this specific { uri, name, type } shape for a file part, not a Blob.
-    form.append("proof", input.proof as unknown as Blob);
-  }
-
-  const response = await api.post<ApiResponse<{ id: string; status: string }>>("/api/v1/staff/payment-submissions", form);
-  return response.data;
-}
-
-export async function fetchCategoryOptions(): Promise<CategoryOption[]> {
-  const response = await api.get<ApiResponse<ApiCategoryOption[]>>("/api/v1/staff/categories");
-  return response.data.filter((category) => category.is_active).map(mapCategoryOption);
-}
-
-export type NewCourseInput = {
-  title: string;
-  categoryId?: string;
-  shortDescription?: string;
-  description?: string;
-  accessType: "free" | "paid";
-  priceNpr?: number;
-  publish: boolean;
-};
-
-export async function createStaffCourse(input: NewCourseInput): Promise<{ id: string; slug: string }> {
-  const response = await api.post<ApiResponse<{ id: string; slug: string }>>("/api/v1/staff/courses", {
-    title: input.title,
-    category_id: input.categoryId || undefined,
-    short_description: input.shortDescription || undefined,
-    description: input.description || undefined,
-    access_type: input.accessType,
-    price_npr: input.accessType === "paid" ? (input.priceNpr ?? 0) : 0,
-    published: input.publish,
-  });
-  return response.data;
-}
-
-export async function uploadCourseThumbnail(courseId: string, thumbnail: CapturedProof): Promise<void> {
-  const form = new FormData();
-  form.append("thumbnail", thumbnail as unknown as Blob);
-  await api.post(`/api/v1/staff/courses/${courseId}/thumbnail`, form);
-}
-
-export async function fetchSupportTickets(status?: string, search?: string): Promise<SupportQueue> {
-  const params = new URLSearchParams();
-  if (status) params.set("status", status);
-  if (search) params.set("search", search);
-  const qs = params.toString();
-  const response = await api.get<ApiResponse<ApiSupportQueue>>(`/api/v1/support/tickets${qs ? `?${qs}` : ""}`);
-  return mapSupportQueue(response.data);
-}
-
-export async function fetchSupportTicketDetail(ticketId: string): Promise<SupportTicketDetail> {
-  const response = await api.get<ApiResponse<ApiSupportTicketDetail>>(`/api/v1/support/tickets/${ticketId}`);
-  return mapSupportTicketDetail(response.data);
-}
-
-export async function fetchSupportAssignees(): Promise<SupportAssignee[]> {
-  const response = await api.get<ApiResponse<ApiSupportAssignee[]>>("/api/v1/support/assignees");
-  return response.data.map((item) => ({ id: item.id, name: item.name }));
-}
-
-export async function replySupportTicket(ticketId: string, body: string, isInternal: boolean): Promise<void> {
-  await api.post(`/api/v1/support/tickets/${ticketId}/messages`, { body, is_internal: isInternal });
-}
-
-export type SupportTicketUpdate = { status?: string; priority?: string; assignedTo?: string; resolutionNote?: string };
-
-export async function updateSupportTicket(ticketId: string, input: SupportTicketUpdate): Promise<void> {
-  await api.patch(`/api/v1/support/tickets/${ticketId}`, {
-    status: input.status,
-    priority: input.priority,
-    assigned_to: input.assignedTo,
-    resolution_note: input.resolutionNote,
-  });
-}
-
-export async function searchPaymentsForPicker(query: string): Promise<PaymentQueueItem[]> {
-  const response = await api.get<PaginatedResponse<ApiPaymentQueueItem>>(`/api/v1/accounting/payments?q=${encodeURIComponent(query)}&per_page=8`);
-  return response.data.map(mapPaymentQueueItem);
-}
-
-export async function fetchAdjustments(): Promise<AdjustmentQueue> {
-  const response = await api.get<ApiResponse<ApiAdjustmentQueue>>("/api/v1/accounting/adjustments");
-  return mapAdjustmentQueue(response.data);
-}
-
-export type NewAdjustmentInput = {
-  paymentId: string;
-  type: "credit" | "debit" | "reversal" | "refund";
-  amountNpr: number;
-  reason: string;
-  authorizationReference: string;
-};
-
-export async function createAdjustment(input: NewAdjustmentInput): Promise<{ id: string }> {
-  const response = await api.post<ApiResponse<{ id: string }>>("/api/v1/accounting/adjustments", {
-    payment_id: input.paymentId,
-    type: input.type,
-    amount_npr: input.amountNpr,
-    reason: input.reason,
-    authorization_reference: input.authorizationReference,
-  });
-  return response.data;
-}
-
-export async function fetchRefunds(): Promise<RefundQueue> {
-  const response = await api.get<ApiResponse<ApiRefundQueue>>("/api/v1/accounting/refunds");
-  return mapRefundQueue(response.data);
-}
-
-export type NewRefundInput = { paymentId: string; amountNpr: number; reason: string; method?: string; reference?: string };
-
-export async function createRefund(input: NewRefundInput): Promise<{ id: string; status: string }> {
-  const response = await api.post<ApiResponse<{ id: string; status: string }>>("/api/v1/accounting/refunds", {
-    payment_id: input.paymentId,
-    amount_npr: input.amountNpr,
-    reason: input.reason,
-    method: input.method || undefined,
-    reference: input.reference || undefined,
-  });
-  return response.data;
-}
-
-export async function completeRefund(refundId: string, reference: string): Promise<{ status: string }> {
-  const response = await api.post<ApiResponse<{ status: string }>>(`/api/v1/accounting/refunds/${refundId}/complete`, { reference });
-  return response.data;
-}
-
-export async function fetchStaffPaymentSubmissionsPage(page: number, status?: string): Promise<PaymentsPage> {
-  const filter = status ? `&status=${status}` : "";
-  const response = await api.get<PaginatedResponse<ApiPaymentQueueItem>>(`/api/v1/staff/payment-submissions?page=${page}${filter}`);
-  return {
-    items: response.data.map(mapPaymentQueueItem),
-    nextPage: response.meta.current_page < response.meta.last_page ? response.meta.current_page + 1 : null,
-    total: response.meta.total,
+  const fields: ApiStaffPaymentSubmissionCreateFields = {
+    student_id: payload.studentId,
+    course_id: payload.courseId,
+    batch_id: payload.batchId,
+    payment_method: payload.paymentMethod,
+    amount_npr: payload.amountNpr,
+    payer_name: payload.payerName,
+    transaction_reference: payload.transactionReference,
+    payment_date: payload.paymentDate,
+    internal_note: payload.internalNote,
+    status: payload.status,
   };
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined && value !== null) form.append(key, String(value));
+  }
+  if (payload.proof) {
+    form.append('proof', { uri: payload.proof.uri, name: payload.proof.fileName, type: payload.proof.mimeType } as unknown as Blob);
+  }
+  return apiFetch<ApiStaffPaymentSubmissionCreateResponse>('/staff/payment-submissions', { method: 'POST', body: form });
 }
 
-export async function fetchStaffPaymentSubmissionDetail(paymentId: string): Promise<PaymentQueueItem> {
-  const response = await api.get<ApiResponse<ApiPaymentQueueItem>>(`/api/v1/staff/payment-submissions/${paymentId}`);
-  return mapPaymentQueueItem(response.data);
+/** Always mints a fresh signed URL — never reuse a cached one (CODING-STANDARDS.md's rule for every proof/destination endpoint). */
+export function fetchStaffPaymentProof(paymentId: string) {
+  return apiFetch<ApiStaffPaymentProofResponse>(`/staff/payment-submissions/${paymentId}/proof`, { method: 'POST' });
 }
 
-export async function fetchStaffPaymentSubmissionProofUrl(paymentId: string): Promise<{ url: string }> {
-  const response = await api.post<ApiResponse<{ url: string; expires_at: string }>>(`/api/v1/staff/payment-submissions/${paymentId}/proof`);
-  return { url: response.data.url };
+/** Records that the student was chased about a pending/rejected payment — no state change, just an audited note. */
+export function notifyStaffPaymentStudent(paymentId: string, note?: string) {
+  const body: ApiStaffPaymentNotifyPayload = { note: note || undefined };
+  return apiFetch<ApiStaffPaymentNotifyResponse>(`/staff/payment-submissions/${paymentId}/notify`, { method: 'POST', body });
 }
 
-export async function notifyStaffPaymentSubmission(paymentId: string, note?: string): Promise<void> {
-  await api.post(`/api/v1/staff/payment-submissions/${paymentId}/notify`, { note });
+/* -------------------------------------------------------------------- */
+/* Courses/batches — enroll flow pickers                                */
+/* -------------------------------------------------------------------- */
+
+export type FetchStaffCoursesParams = {
+  q?: string;
+  page?: number;
+};
+
+/** `GET /staff/courses` — the course picker's own search; no separate batch-list endpoint exists under `staff`, batches only come from a course's own `show()`. */
+export function fetchStaffCourses(params: FetchStaffCoursesParams = {}) {
+  const query = new URLSearchParams();
+  if (params.q) query.set('q', params.q);
+  if (params.page) query.set('page', String(params.page));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return apiFetch<ApiStaffCourseListResponse>(`/staff/courses${suffix}`);
 }
 
-export async function fetchLedgerReceipts(): Promise<LedgerReceiptQueue> {
-  const response = await api.get<ApiResponse<ApiLedgerReceiptQueue>>("/api/v1/accounting/receipts");
-  return mapLedgerReceiptQueue(response.data);
+/** `GET /staff/courses/{course}` — `CourseDetailResource`, always with `batches` loaded; the enroll flow's batch picker source once a course is chosen. */
+export function fetchStaffCourse(courseId: string) {
+  return apiFetch<ApiStaffCourseDetailResponse>(`/staff/courses/${courseId}`);
+}
+
+/**
+ * `GET /public/payment-methods` — no staff-specific equivalent exists (see
+ * `routes/api.php`); this is the same published list `/payment-instructions`
+ * shows, reused here for the enroll flow's payment-method chip picker.
+ */
+export function fetchStaffPaymentMethods() {
+  return apiFetch<ApiStaffPaymentMethodListResponse>('/public/payment-methods');
 }

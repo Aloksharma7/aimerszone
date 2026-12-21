@@ -1,86 +1,104 @@
-import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { FlatList, Pressable, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { FlashList } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
+import { RefreshControl, View } from 'react-native';
 
-import { AppScreen } from "@/components/app-screen";
-import { EmptyState } from "@/components/empty-state";
-import { Button } from "@/components/button";
-import { MetricTile } from "@/components/metric-tile";
-import { ScreenHeader } from "@/components/screen-header";
-import { StatusBadge } from "@/components/status-badge";
-import { ListSkeleton } from "@/components/skeleton";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { fetchAttendanceOverview } from "@/lib/data/teacher";
-import type { AttendanceListItem } from "@/types/lms";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { StatusPill } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ListRowSkeleton } from '@/components/ui/skeleton';
+import { AppText } from '@/components/ui/text';
+import { COLORS } from '@/constants/theme';
+import { useTeacherAttendanceOverviewQuery } from '@/hooks/use-teacher-attendance';
+import { formatDate, formatTime } from '@/lib/data/format';
+import type { TeacherAttendanceSessionRow } from '@/types/lms';
 
-export default function TeacherAttendanceScreen() {
-  const overview = useQuery({ queryKey: ["teacher", "attendance"], queryFn: fetchAttendanceOverview });
-
-  if (overview.isPending) {
-    return (
-      <AppScreen edges={["top"]}>
-        <ListSkeleton withThumbnail={false} />
-      </AppScreen>
-    );
-  }
-
-  if (overview.isError) {
-    const message = isNormalizedApiError(overview.error) ? overview.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas px-6" edges={["top"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Button label="Try again" onPress={() => overview.refetch()} fullWidth={false} />
-      </SafeAreaView>
-    );
-  }
-
-  const data = overview.data;
-
+function StatCell({ label, value }: { label: string; value: number }) {
   return (
-    <AppScreen edges={["top"]}>
-      <View className="px-5 pt-6">
-        <ScreenHeader title="Attendance" />
-      </View>
-      <FlatList
-        data={data.sessions}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <SessionRow session={item} />}
-        contentContainerClassName="gap-3 px-5 py-6"
-        refreshing={overview.isRefetching}
-        onRefresh={() => overview.refetch()}
-        ListHeaderComponent={
-          <View className="mb-4 flex-row gap-3">
-            <MetricTile label="Awaiting" value={data.metrics.awaiting} />
-            <MetricTile label="Finalized this week" value={data.metrics.finalizedThisWeek} />
-          </View>
-        }
-        ListEmptyComponent={
-          <EmptyState icon="check-square" title="Nothing to mark yet" description="Classes that need an attendance register will appear here after they finish." />
-        }
-      />
-    </AppScreen>
+    <View className="flex-1 items-center justify-center px-2 py-3">
+      <AppText variant="heading" numeric>
+        {value}
+      </AppText>
+      <AppText variant="caption" className="mt-0.5 text-center">
+        {label}
+      </AppText>
+    </View>
   );
 }
 
-function SessionRow({ session }: { session: AttendanceListItem }) {
+/**
+ * Attendance overview — `GET /teacher/attendance` (`AttendanceController::index()`):
+ * every past class with its register status (`pending`/`finalized`), oldest
+ * first, plus the `metrics` strip. Tapping any row opens that session's
+ * register — a finalized one opens read-only-until-reopened, matching how
+ * `[sessionId].tsx` gates its Save/Finalize actions.
+ */
+export default function TeacherAttendanceOverviewScreen() {
   const router = useRouter();
+  const overview = useTeacherAttendanceOverviewQuery();
 
   return (
-    <Pressable
-      onPress={() => router.push({ pathname: "/(teacher)/attendance/[sessionId]", params: { sessionId: session.id } })}
-      className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm active:bg-slate-50"
-    >
-      <View className="flex-row items-start justify-between gap-2">
-        <Text className="flex-1 text-sm font-semibold text-slate-900">{session.title}</Text>
-        <StatusBadge label={session.status === "finalized" ? "Finalized" : "Pending"} tone={session.status === "finalized" ? "success" : "warning"} />
-      </View>
-      <Text className="mt-0.5 text-xs text-slate-500">
-        {session.batchTitle} · {session.startsAt}
-      </Text>
-      <Text className="mt-0.5 text-xs text-slate-500">
-        {session.studentsCount} student{session.studentsCount === 1 ? "" : "s"}
-      </Text>
-    </Pressable>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Attendance" onBack={() => router.back()} />
+
+      {overview.isPending ? (
+        <View style={{ gap: 12 }} className="px-5 pt-4">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </View>
+      ) : overview.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700 dark:text-danger-500">
+            {overview.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => overview.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : (
+        <FlashList<TeacherAttendanceSessionRow>
+          data={overview.data.sessions}
+          keyExtractor={(row) => row.id}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 32 }}
+          refreshControl={
+            <RefreshControl refreshing={overview.isRefetching} onRefresh={() => overview.refetch()} tintColor={COLORS.accent[600]} />
+          }
+          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+          ListHeaderComponent={
+            <View className="mb-4 flex-row items-stretch rounded-md border border-border bg-surface">
+              <StatCell label="Awaiting" value={overview.data.metrics.awaiting} />
+              <View className="w-px bg-border" />
+              <StatCell label="Finalized this week" value={overview.data.metrics.finalizedThisWeek} />
+              <View className="w-px bg-border" />
+              <StatCell label="Assigned students" value={overview.data.metrics.assignedStudents} />
+            </View>
+          }
+          ListEmptyComponent={
+            <EmptyState icon="check-square" title="No classes to register" description="Past classes needing an attendance register will show up here." />
+          }
+          renderItem={({ item }) => (
+            <Card variant="standard" onPress={() => router.push(`/(teacher)/attendance/${item.id}` as never)}>
+              <View className="flex-row items-center justify-between">
+                <View className="flex-1 pr-3">
+                  <AppText variant="body-emphasis" numberOfLines={1}>
+                    {item.title}
+                  </AppText>
+                  <AppText variant="caption" className="mt-0.5" numberOfLines={1}>
+                    {item.batchTitle} · {item.studentsCount} students
+                  </AppText>
+                  <AppText variant="caption" className="mt-0.5 text-text-muted" numberOfLines={1}>
+                    {formatDate(item.startsAt)} · {formatTime(item.startsAt)}
+                  </AppText>
+                </View>
+                <StatusPill
+                  label={item.status === 'finalized' ? 'Finalized' : 'Pending'}
+                  tone={item.status === 'finalized' ? 'success' : 'warning'}
+                />
+              </View>
+            </Card>
+          )}
+        />
+      )}
+    </View>
   );
 }

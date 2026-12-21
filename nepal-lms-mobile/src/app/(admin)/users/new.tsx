@@ -1,175 +1,331 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { zodResolver } from '@hookform/resolvers/zod';
+import * as Clipboard from 'expo-clipboard';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AppScreen } from "@/components/app-screen";
-import { Button } from "@/components/button";
-import { TextField } from "@/components/text-field";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { createAdminUser, type NewAdminUserInput } from "@/lib/data/admin";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { SelectableChip } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { InputField } from '@/components/ui/input';
+import { AppText } from '@/components/ui/text';
+import { showToast } from '@/components/ui/toast';
+import { useCreateAdminUserMutation } from '@/hooks/use-admin-users';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import { useSessionStore } from '@/lib/auth/session-store';
+import type { AdminUserCreateResult } from '@/types/lms';
 
-const roles: { value: NewAdminUserInput["primaryRole"]; label: string; detail: string }[] = [
-  { value: "teacher", label: "Teacher", detail: "Runs batches, classes, attendance and assessments." },
-  { value: "staff", label: "Staff", detail: "Onboards students, manages the catalogue and reviews payments." },
-  { value: "admin", label: "Admin", detail: "Day-to-day operations. Not settings, integrations or role management." },
-  { value: "super_admin", label: "Super Admin", detail: "Full control including settings, roles and integrations. Only a Super Admin can grant this." },
-  { value: "student", label: "Student", detail: "Learner account. Normally created by the enrollment office." },
-];
+const ROLE_OPTIONS = [
+  { value: 'student', label: 'Student' },
+  { value: 'teacher', label: 'Teacher' },
+  { value: 'staff', label: 'Staff' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'super_admin', label: 'Super Admin' },
+] as const;
 
+const schema = z.object({
+  name: z.string().trim().min(2, 'At least 2 characters').max(120, 'Keep this under 120 characters'),
+  email: z.string().trim().email('Enter a valid email').max(190, 'Keep this under 190 characters'),
+  mobile: z.union([
+    z.literal(''),
+    z
+      .string()
+      .trim()
+      .min(7, 'Enter a valid mobile number')
+      .max(20, 'Keep this under 20 characters')
+      .regex(/^\+?[0-9\s-]+$/, 'Digits only (spaces, - and a leading + are okay)'),
+  ]),
+  primaryRole: z.enum(['student', 'teacher', 'staff', 'admin', 'super_admin']),
+  staffCode: z.string().trim().max(32, 'Keep this under 32 characters').optional(),
+  language: z.enum(['en', 'ne']),
+  passwordSetupMethod: z.enum(['link', 'temporary']),
+});
+
+type FormValues = z.infer<typeof schema>;
+
+/** Maps the backend's snake_case validation field names back onto this form's fields. */
+const SERVER_FIELD_MAP: Record<string, keyof FormValues> = {
+  name: 'name',
+  email: 'email',
+  mobile: 'mobile',
+  primary_role: 'primaryRole',
+  staff_code: 'staffCode',
+  language: 'language',
+  password_setup_method: 'passwordSetupMethod',
+};
+
+function SuccessCard({ result, onDone }: { result: AdminUserCreateResult; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    if (!result.temporaryPassword) return;
+    await Clipboard.setStringAsync(result.temporaryPassword);
+    setCopied(true);
+    showToast('Temporary password copied.', 'success');
+  }
+
+  return (
+    <View className="flex-1 px-5 pt-6" style={{ gap: 16 }}>
+      <Card variant="hero">
+        <AppText variant="overline">Account created</AppText>
+        <AppText variant="heading-sm" className="mt-1">
+          {result.staffCode ?? 'Account ready'}
+        </AppText>
+
+        {result.temporaryPassword ? (
+          <>
+            <AppText variant="body" className="mt-4 text-text-secondary">
+              One-time temporary password — hand this over now. It cannot be shown again once you leave this screen.
+            </AppText>
+            <View className="mt-3 flex-row items-center justify-between rounded-md border border-border-strong bg-surface-sunken px-4 py-3">
+              <AppText variant="heading-sm" numeric selectable>
+                {result.temporaryPassword}
+              </AppText>
+              <Button label={copied ? 'Copied' : 'Copy'} onPress={handleCopy} variant="secondary" fullWidth={false} />
+            </View>
+          </>
+        ) : (
+          <AppText variant="body" className="mt-4 text-text-secondary">
+            A password-setup link was emailed to the account.
+          </AppText>
+        )}
+      </Card>
+      <Button label="Done" onPress={onDone} />
+    </View>
+  );
+}
+
+/**
+ * New user — `POST /admin/users` (`Admin\UserController::store()`). Mirrors
+ * the Staff portal's "New student" form (`(staff)/students/new.tsx`)
+ * exactly, plus the role picker Admin's broader scope needs. A non-Super-
+ * Admin choosing Admin/Super Admin here still reaches the backend (the
+ * server is the actual authority — `403 admin_role_assignment_blocked`,
+ * surfaced verbatim below), but those two chips are disabled ahead of time
+ * for a Super-Admin-only actor's own account so the common case never
+ * round-trips just to fail.
+ */
 export default function NewAdminUserScreen() {
   const router = useRouter();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [mobile, setMobile] = useState("");
-  const [primaryRole, setPrimaryRole] = useState<NewAdminUserInput["primaryRole"]>("teacher");
-  const [passwordSetupMethod, setPasswordSetupMethod] = useState<NewAdminUserInput["passwordSetupMethod"]>("link");
-  const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ id: string; staffCode: string | null; temporaryPassword: string | null } | null>(null);
+  const roles = useSessionStore((state) => state.roles);
+  const isSuperAdmin = roles.map((role) => role.toLowerCase()).includes('super_admin');
+  const createUser = useCreateAdminUserMutation();
+  const [formError, setFormError] = useState<string | null>(null);
+  const [result, setResult] = useState<AdminUserCreateResult | null>(null);
 
-  const emailValid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
-  const valid = name.trim().length >= 2 && emailValid;
-
-  const submit = useMutation({
-    mutationFn: () =>
-      createAdminUser({
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
-        mobile: mobile.trim() || undefined,
-        primaryRole,
-        passwordSetupMethod,
-      }),
-    onSuccess: (result) => setCreated(result),
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "The account could not be created."),
+  const {
+    control,
+    handleSubmit,
+    setError,
+    watch,
+    formState: { errors },
+  } = useForm<FormValues>({
+    resolver: zodResolver(schema),
+    defaultValues: {
+      name: '',
+      email: '',
+      mobile: '',
+      primaryRole: 'student',
+      staffCode: '',
+      language: 'en',
+      passwordSetupMethod: 'link',
+    },
   });
 
-  if (created) {
+  const primaryRole = watch('primaryRole');
+
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
+    try {
+      const created = await createUser.mutateAsync({
+        name: values.name,
+        email: values.email,
+        mobile: values.mobile || undefined,
+        primaryRole: values.primaryRole,
+        staffCode: values.staffCode || undefined,
+        language: values.language,
+        passwordSetupMethod: values.passwordSetupMethod,
+      });
+      setResult(created);
+    } catch (error) {
+      const apiError = error as NormalizedApiError;
+      if (apiError.code === 'validation_failed' && apiError.validation) {
+        for (const [serverField, messages] of Object.entries(apiError.validation)) {
+          const formField = SERVER_FIELD_MAP[serverField];
+          if (formField && messages[0]) setError(formField, { message: messages[0] });
+        }
+        return;
+      }
+      // `admin_role_assignment_blocked` (403) and any other named error —
+      // surfaced verbatim, never paraphrased.
+      setFormError(apiError.message);
+    }
+  });
+
+  if (result) {
     return (
-      <AppScreen edges={["bottom"]}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <View className="rounded-2xl border border-success-200 bg-success-100 p-5">
-            <Text className="text-lg font-bold text-success-700">Account created</Text>
-            <Text className="mt-1 text-sm text-success-700">
-              {created.staffCode ? `Staff code ${created.staffCode}. ` : ""}
-              The account must change its password at first sign-in.
-            </Text>
-
-            {created.temporaryPassword ? (
-              <View className="mt-4 rounded-xl border border-success-300 bg-white p-4">
-                <Text className="text-xs font-bold uppercase tracking-wide text-slate-500">Temporary password — shown once</Text>
-                <Text selectable className="mt-2 rounded-lg bg-slate-900 px-3 py-2.5 font-mono text-sm text-white">
-                  {created.temporaryPassword}
-                </Text>
-                <Text className="mt-2 text-xs text-slate-600">
-                  This is not recoverable. Hand it over directly, and if it is lost, send a password reset instead. Long-press
-                  the text above to copy it.
-                </Text>
-              </View>
-            ) : (
-              <View className="mt-4 rounded-xl border border-success-300 bg-white px-4 py-3">
-                <Text className="text-sm text-slate-700">A password reset link has been emailed to {email.trim()}.</Text>
-              </View>
-            )}
-          </View>
-
-          <View className="flex-row gap-3">
-            <Button
-              label="Create another"
-              onPress={() => {
-                setCreated(null);
-                setName("");
-                setEmail("");
-                setMobile("");
-                setPrimaryRole("teacher");
-                setPasswordSetupMethod("link");
-              }}
-            />
-            <Button label="Back to users" variant="secondary" onPress={() => router.back()} />
-          </View>
-        </ScrollView>
-      </AppScreen>
+      <View className="flex-1 bg-background">
+        <DetailAppBar title="Account created" />
+        <SuccessCard result={result} onDone={() => router.replace(`/(admin)/users/${result.id}` as never)} />
+      </View>
     );
   }
 
-  const selectedRole = roles.find((role) => role.value === primaryRole);
-
   return (
-    <AppScreen edges={["bottom"]}>
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerClassName="gap-4 px-5 py-6">
-          <TextField label="Full name" value={name} onChangeText={setName} placeholder="Sita Sharma" />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <DetailAppBar title="New user" onBack={() => router.back()} />
+      <ScrollView className="flex-1" contentContainerStyle={{ padding: 20, gap: 20 }} keyboardShouldPersistTaps="handled">
+        <Controller
+          control={control}
+          name="name"
+          render={({ field }) => (
+            <InputField
+              label="Full name"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.name?.message}
+              maxLength={120}
+              placeholder="e.g. Sita Sharma"
+            />
+          )}
+        />
 
-          <TextField label="Email" value={email} onChangeText={setEmail} placeholder="sita@example.com" keyboardType="email-address" autoCapitalize="none" />
+        <Controller
+          control={control}
+          name="email"
+          render={({ field }) => (
+            <InputField
+              label="Email"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.email?.message}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              placeholder="name@example.com"
+            />
+          )}
+        />
 
-          <TextField label="Mobile (optional)" value={mobile} onChangeText={setMobile} placeholder="98XXXXXXXX" keyboardType="phone-pad" />
+        <Controller
+          control={control}
+          name="mobile"
+          render={({ field }) => (
+            <InputField
+              label="Mobile (optional)"
+              value={field.value}
+              onChangeText={field.onChange}
+              onBlur={field.onBlur}
+              error={errors.mobile?.message}
+              keyboardType="phone-pad"
+              maxLength={20}
+              placeholder="98XXXXXXXX"
+            />
+          )}
+        />
 
-          <View className="gap-2">
-            <Text className="text-sm font-semibold text-slate-700">Role</Text>
-            <View className="gap-2">
-              {roles.map((role) => {
-                const selected = primaryRole === role.value;
-                return (
-                  <Pressable
-                    key={role.value}
-                    onPress={() => setPrimaryRole(role.value)}
-                    className={`rounded-xl border p-3 ${selected ? "border-brand-700 bg-brand-50" : "border-slate-200 bg-white"}`}
-                  >
-                    <Text className={`text-sm font-semibold ${selected ? "text-brand-700" : "text-slate-900"}`}>{role.label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {selectedRole ? <Text className="text-xs text-slate-500">{selectedRole.detail}</Text> : null}
-          </View>
-
-          <View className="gap-2">
-            <Text className="text-sm font-semibold text-slate-700">How should they set their password?</Text>
-            <Pressable
-              onPress={() => setPasswordSetupMethod("link")}
-              className={`flex-row items-start gap-3 rounded-xl border p-3 ${passwordSetupMethod === "link" ? "border-brand-700 bg-brand-50" : "border-slate-200 bg-white"}`}
-            >
-              <Feather name={passwordSetupMethod === "link" ? "check-circle" : "circle"} size={18} color={passwordSetupMethod === "link" ? "#1d4ed8" : "#94a3b8"} />
-              <View className="flex-1">
-                <Text className="text-sm font-semibold text-slate-900">Email a reset link</Text>
-                <Text className="text-xs text-slate-500">Preferred. Nobody else ever sees the password.</Text>
+        <View>
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Role
+          </AppText>
+          <Controller
+            control={control}
+            name="primaryRole"
+            render={({ field }) => (
+              <View className="flex-row flex-wrap" style={{ gap: 8 }}>
+                {ROLE_OPTIONS.map((role) => {
+                  const adminTier = role.value === 'admin' || role.value === 'super_admin';
+                  const disabled = adminTier && !isSuperAdmin;
+                  return (
+                    <SelectableChip
+                      key={role.value}
+                      label={role.label}
+                      selected={field.value === role.value}
+                      onPress={disabled ? undefined : () => field.onChange(role.value)}
+                      className={disabled ? 'opacity-40' : ''}
+                    />
+                  );
+                })}
               </View>
-            </Pressable>
-            <Pressable
-              onPress={() => setPasswordSetupMethod("temporary")}
-              className={`flex-row items-start gap-3 rounded-xl border p-3 ${passwordSetupMethod === "temporary" ? "border-brand-700 bg-brand-50" : "border-slate-200 bg-white"}`}
-            >
-              <Feather
-                name={passwordSetupMethod === "temporary" ? "check-circle" : "circle"}
-                size={18}
-                color={passwordSetupMethod === "temporary" ? "#1d4ed8" : "#94a3b8"}
-              />
-              <View className="flex-1">
-                <Text className="text-sm font-semibold text-slate-900">Show a temporary password once</Text>
-                <Text className="text-xs text-slate-500">For handing over in person. Not recoverable afterwards.</Text>
-              </View>
-            </Pressable>
-          </View>
-
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
-
-          <Button
-            label="Create account"
-            loading={submit.isPending}
-            disabled={!valid}
-            icon="user-plus"
-            size="lg"
-            onPress={() => {
-              setError(null);
-              submit.mutate();
-            }}
+            )}
           />
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </AppScreen>
+          {!isSuperAdmin ? (
+            <AppText variant="caption" className="mt-2 text-text-secondary">
+              Only a Super Admin can grant an Admin or Super Admin role.
+            </AppText>
+          ) : null}
+        </View>
+
+        {primaryRole !== 'student' ? (
+          <Controller
+            control={control}
+            name="staffCode"
+            render={({ field }) => (
+              <InputField
+                label="Staff code (optional)"
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.staffCode?.message}
+                autoCapitalize="characters"
+                maxLength={32}
+                placeholder="Auto-generated if left blank"
+              />
+            )}
+          />
+        ) : null}
+
+        <View>
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Preferred language
+          </AppText>
+          <Controller
+            control={control}
+            name="language"
+            render={({ field }) => (
+              <View className="flex-row" style={{ gap: 8 }}>
+                <SelectableChip label="English" selected={field.value === 'en'} onPress={() => field.onChange('en')} />
+                <SelectableChip label="नेपाली" selected={field.value === 'ne'} onPress={() => field.onChange('ne')} />
+              </View>
+            )}
+          />
+        </View>
+
+        <View>
+          <AppText variant="label" className="mb-2 text-text-secondary">
+            Password setup
+          </AppText>
+          <Controller
+            control={control}
+            name="passwordSetupMethod"
+            render={({ field }) => (
+              <View style={{ gap: 8 }}>
+                <SelectableChip label="Email a reset link" selected={field.value === 'link'} onPress={() => field.onChange('link')} />
+                <SelectableChip
+                  label="Show a temporary password now"
+                  selected={field.value === 'temporary'}
+                  onPress={() => field.onChange('temporary')}
+                />
+              </View>
+            )}
+          />
+          <AppText variant="caption" className="mt-2 text-text-secondary">
+            Either way, the account is required to choose its own password at first sign-in.
+          </AppText>
+        </View>
+
+        {formError ? (
+          <AppText variant="body" className="text-danger-700 dark:text-danger-500">
+            {formError}
+          </AppText>
+        ) : null}
+
+        <Button label="Create account" onPress={onSubmit} loading={createUser.isPending} />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

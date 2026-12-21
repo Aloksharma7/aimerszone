@@ -1,43 +1,85 @@
-import { api } from "@/lib/api/client";
-import type { ApiResponse } from "@/lib/api/contracts";
-import { mapAccountProfile } from "@/lib/data/adapters";
-import type { ApiAccountProfile } from "@/lib/data/api-dtos";
-import type { AccountProfile } from "@/types/lms";
+/**
+ * `/api/v1/account/*` — role-agnostic, shared across all 4 portals. See
+ * `src/hooks/use-account.ts` for the TanStack Query wrappers around these.
+ */
+import { apiFetch } from '@/lib/api/client';
 
-/** Shared across every portal — see app/Http/Controllers/Api/V1/Account/*.php, reached by any signed-in role. */
-export async function fetchAccountProfile(): Promise<AccountProfile> {
-  const response = await api.get<ApiResponse<ApiAccountProfile>>("/api/v1/account/profile");
-  return mapAccountProfile(response.data);
-}
+import type {
+  ApiAccountProfileResponse,
+  ApiAvatarUploadResponse,
+  ApiRevokeSessionsResponse,
+  ApiTwoFactorSetupConfirmResponse,
+  ApiTwoFactorSetupStartResponse,
+} from './api-dtos';
 
-export type ProfileEdits = { name?: string; email?: string | null; mobile?: string | null };
-
-export async function updateAccountProfile(edits: ProfileEdits): Promise<AccountProfile> {
-  const response = await api.patch<ApiResponse<ApiAccountProfile>>("/api/v1/account/profile", edits);
-  return mapAccountProfile(response.data);
-}
-
-export async function changeAccountPassword(input: { currentPassword: string; password: string; passwordConfirmation: string }): Promise<void> {
-  await api.put("/api/v1/account/password", {
-    current_password: input.currentPassword,
-    password: input.password,
-    password_confirmation: input.passwordConfirmation,
+export function changePassword(currentPassword: string, password: string, passwordConfirmation: string) {
+  return apiFetch<{ message: string }>('/account/password', {
+    method: 'PUT',
+    body: {
+      current_password: currentPassword,
+      password,
+      password_confirmation: passwordConfirmation,
+    },
   });
 }
 
-export async function revokeOtherSessions(password: string): Promise<{ revoked: number }> {
-  const response = await api.post<ApiResponse<{ revoked: number }>>("/api/v1/account/sessions/revoke-others", { password });
-  return response.data;
+export function fetchAccountProfile() {
+  return apiFetch<ApiAccountProfileResponse>('/account/profile');
 }
 
-export type TwoFactorSetupStart = { secret: string; otpauthUrl: string };
+export type UpdateProfilePayload = Partial<{
+  name: string;
+  email: string | null;
+  mobile: string | null;
+  locale: 'en' | 'ne';
+}>;
 
-export async function startTwoFactorSetup(): Promise<TwoFactorSetupStart> {
-  const response = await api.post<ApiResponse<{ enabled: boolean; secret: string; otpauth_url: string }>>("/api/v1/account/two-factor/setup");
-  return { secret: response.data.secret, otpauthUrl: response.data.otpauth_url };
+export function updateAccountProfile(payload: UpdateProfilePayload) {
+  return apiFetch<ApiAccountProfileResponse>('/account/profile', {
+    method: 'PATCH',
+    body: payload,
+  });
 }
 
-export async function confirmTwoFactorSetup(code: string): Promise<{ recoveryCodes: string[] }> {
-  const response = await api.post<ApiResponse<{ enabled: boolean; recovery_codes: string[] }>>("/api/v1/account/two-factor/setup", { code });
-  return { recoveryCodes: response.data.recovery_codes };
+/**
+ * multipart/form-data upload — `uri`/`fileName`/`mimeType` come straight off
+ * an `expo-image-picker` asset. React Native's `fetch` accepts this
+ * `{ uri, name, type }` shape as a `FormData` part directly; it should never
+ * be JSON-stringified (see `apiFetch`'s `isFormData` branch, which skips the
+ * `Content-Type: application/json` header for a `FormData` body).
+ */
+export function uploadAvatar(uri: string, fileName: string, mimeType: string) {
+  const form = new FormData();
+  form.append('avatar', { uri, name: fileName, type: mimeType } as unknown as Blob);
+  return apiFetch<ApiAvatarUploadResponse>('/account/avatar', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export function removeAvatar() {
+  return apiFetch<{ message: string }>('/account/avatar', { method: 'DELETE' });
+}
+
+export function revokeOtherSessions(password: string) {
+  return apiFetch<ApiRevokeSessionsResponse>('/account/sessions/revoke-others', {
+    method: 'POST',
+    body: { password },
+  });
+}
+
+/** Step 1 — no `code` in the body. Starts (or restarts) a pending TOTP secret, cached server-side for 10 minutes. */
+export function startTwoFactorSetup() {
+  return apiFetch<ApiTwoFactorSetupStartResponse>('/account/two-factor/setup', {
+    method: 'POST',
+    body: {},
+  });
+}
+
+/** Step 2 — confirms the pending secret. `409 no_pending_setup` means the 10-minute window lapsed; callers should restart from step 1, not show a generic error. */
+export function confirmTwoFactorSetup(code: string) {
+  return apiFetch<ApiTwoFactorSetupConfirmResponse>('/account/two-factor/setup', {
+    method: 'POST',
+    body: { code },
+  });
 }

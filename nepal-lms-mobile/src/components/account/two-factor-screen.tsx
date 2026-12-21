@@ -1,168 +1,307 @@
-import { Feather } from "@expo/vector-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { ActivityIndicator, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Feather } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { ActivityIndicator, Linking, Pressable, ScrollView, Switch, View } from 'react-native';
+import { z } from 'zod';
 
-import { AppScreen } from "@/components/app-screen";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { confirmTwoFactorSetup, fetchAccountProfile, startTwoFactorSetup, type TwoFactorSetupStart } from "@/lib/data/account";
+import { DetailAppBar } from '@/components/ui/app-bar';
+import { Button } from '@/components/ui/button';
+import { InsetGroup } from '@/components/ui/card';
+import { InputField } from '@/components/ui/input';
+import { ListRow } from '@/components/ui/list-row';
+import { AppText } from '@/components/ui/text';
+import { Banner, showToast } from '@/components/ui/toast';
+import { COLORS } from '@/constants/theme';
+import {
+  useAccountProfileQuery,
+  useConfirmTwoFactorSetupMutation,
+  useStartTwoFactorSetupMutation,
+} from '@/hooks/use-account';
+import type { NormalizedApiError } from '@/lib/api/contracts';
 
-export default function TwoFactorScreen() {
-  const queryClient = useQueryClient();
-  const profile = useQuery({ queryKey: ["account", "profile"], queryFn: fetchAccountProfile });
-  const [setupState, setSetupState] = useState<TwoFactorSetupStart | null>(null);
+const codeSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+
+type CodeFormValues = z.infer<typeof codeSchema>;
+
+type SetupInfo = { secret: string; otpauthUrl: string };
+
+/**
+ * Two-factor authentication — DESIGN-SYSTEM.md §8.7. No QR-rendering library
+ * is in the approved stack, so setup is manual-key entry + an "Open in
+ * authenticator app" deep link built from `otpauth_url`, not a rendered QR
+ * code — the same information, one tap away from an installed authenticator
+ * app instead of a camera scan.
+ *
+ * Shared across every portal — see `edit-profile-screen.tsx`'s note on why
+ * this lives here rather than under `(student)/`.
+ */
+export function TwoFactorScreen() {
+  const router = useRouter();
+  const profile = useAccountProfileQuery();
+  const startSetup = useStartTwoFactorSetupMutation();
+  const confirmSetup = useConfirmTwoFactorSetupMutation();
+
+  const [setupInfo, setSetupInfo] = useState<SetupInfo | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
-  const [code, setCode] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  const start = useMutation({
-    mutationFn: startTwoFactorSetup,
-    onSuccess: setSetupState,
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "Could not start setup."),
+  const {
+    control,
+    handleSubmit,
+    setError,
+    reset: resetCodeForm,
+    formState: { errors },
+  } = useForm<CodeFormValues>({
+    resolver: zodResolver(codeSchema),
+    defaultValues: { code: '' },
   });
 
-  const confirm = useMutation({
-    mutationFn: () => confirmTwoFactorSetup(code),
-    onSuccess: (result) => {
+  async function handleStartSetup() {
+    try {
+      const info = await startSetup.mutateAsync();
+      setSetupInfo(info);
+      resetCodeForm({ code: '' });
+    } catch (error) {
+      showToast((error as NormalizedApiError).message, 'danger');
+    }
+  }
+
+  function handleCancelSetup() {
+    setSetupInfo(null);
+    resetCodeForm({ code: '' });
+  }
+
+  async function handleCopySecret() {
+    if (!setupInfo) return;
+    await Clipboard.setStringAsync(setupInfo.secret);
+    setCopied(true);
+    showToast('Setup key copied.', 'success');
+  }
+
+  async function handleOpenAuthenticator() {
+    if (!setupInfo) return;
+    try {
+      await Linking.openURL(setupInfo.otpauthUrl);
+    } catch {
+      showToast('No authenticator app found. Enter the key manually instead.', 'info');
+    }
+  }
+
+  const onSubmitCode = handleSubmit(async (values) => {
+    if (!setupInfo) return;
+    try {
+      const result = await confirmSetup.mutateAsync(values.code);
       setRecoveryCodes(result.recoveryCodes);
-      setSetupState(null);
-      queryClient.invalidateQueries({ queryKey: ["account", "profile"] });
-    },
-    onError: (err) => setError(isNormalizedApiError(err) ? err.message : "That code did not work."),
+      setSetupInfo(null);
+    } catch (error) {
+      const normalized = error as NormalizedApiError;
+      if (normalized.code === 'no_pending_setup') {
+        showToast('Your setup code expired. Generating a new one…', 'info');
+        try {
+          const restarted = await startSetup.mutateAsync();
+          setSetupInfo(restarted);
+          resetCodeForm({ code: '' });
+        } catch {
+          setSetupInfo(null);
+          showToast('Unable to restart setup. Please try again.', 'danger');
+        }
+        return;
+      }
+      const fieldError = normalized.validation?.code?.[0];
+      if (fieldError) {
+        setError('code', { message: fieldError });
+      } else {
+        showToast(normalized.message, 'danger');
+      }
+    }
   });
 
-  if (profile.isPending) {
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center bg-canvas" edges={["bottom"]}>
-        <ActivityIndicator color="#1d4ed8" />
-      </SafeAreaView>
-    );
+  async function handleCopyAllRecoveryCodes() {
+    if (!recoveryCodes) return;
+    await Clipboard.setStringAsync(recoveryCodes.join('\n'));
+    showToast('Recovery codes copied.', 'success');
   }
 
-  if (profile.isError) {
-    const message = isNormalizedApiError(profile.error) ? profile.error.message : "Something went wrong.";
-    return (
-      <SafeAreaView className="flex-1 items-center justify-center gap-4 bg-canvas px-6" edges={["bottom"]}>
-        <Text className="text-center text-sm text-slate-600">{message}</Text>
-        <Pressable onPress={() => profile.refetch()} className="h-11 items-center justify-center rounded-xl bg-brand-700 px-5 active:bg-brand-800">
-          <Text className="text-sm font-semibold text-white">Try again</Text>
-        </Pressable>
-      </SafeAreaView>
-    );
-  }
-
-  if (recoveryCodes) {
-    return (
-      <AppScreen edges={["bottom"]}>
-        <ScrollView className="flex-1" contentContainerClassName="gap-4 px-6 py-6">
-          <View className="items-center rounded-2xl bg-brand-900 p-6">
-            <Feather name="check-circle" size={32} color="#ffffff" />
-            <Text className="mt-2 text-lg font-bold text-white">Two-factor authentication is on</Text>
-          </View>
-          <Text className="text-sm text-slate-700">
-            Save these recovery codes somewhere safe. Each one can be used once to sign in if you lose access to your authenticator app. They will not be
-            shown again.
-          </Text>
-          <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-            {recoveryCodes.map((item) => (
-              <Text key={item} selectable className="py-1 font-mono text-sm text-slate-900">
-                {item}
-              </Text>
-            ))}
-          </View>
-        </ScrollView>
-      </AppScreen>
-    );
-  }
-
-  if (profile.data.twoFactorEnabled) {
-    return (
-      <SafeAreaView className="flex-1 gap-4 bg-canvas px-6 py-6" edges={["bottom"]}>
-        <View className="flex-row items-center gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-          <Feather name="shield" size={20} color="#15803d" />
-          <Text className="flex-1 text-sm font-medium text-slate-900">Two-factor authentication is enabled on your account.</Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  if (setupState) {
-    return (
-      <AppScreen edges={["bottom"]}>
-        <KeyboardAwareScrollView className="flex-1" contentContainerClassName="flex-grow gap-4 px-6 py-6" bottomOffset={24} keyboardShouldPersistTaps="handled">
-          <Text className="text-sm text-slate-700">
-            Add this key to your authenticator app (Google Authenticator, Authy, etc.), or tap below to open it directly if the app is installed.
-          </Text>
-          <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-            <Text selectable className="text-center font-mono text-lg tracking-widest text-slate-900">
-              {setupState.secret.match(/.{1,4}/g)?.join(" ")}
-            </Text>
-          </View>
-          <Pressable
-            onPress={() => Linking.openURL(setupState.otpauthUrl)}
-            className="h-11 flex-row items-center justify-center gap-2 rounded-xl border border-slate-300 active:bg-slate-100"
-          >
-            <Feather name="external-link" size={16} color="#1d4ed8" />
-            <Text className="text-sm font-semibold text-brand-700">Open in authenticator app</Text>
-          </Pressable>
-
-          <View>
-            <Text className="mb-1.5 text-sm font-semibold text-slate-700">Enter the 6-digit code</Text>
-            <TextInput
-              className="h-12 rounded-xl border border-slate-300 bg-white px-4 text-center text-lg tracking-widest text-slate-900"
-              value={code}
-              onChangeText={setCode}
-              keyboardType="number-pad"
-              maxLength={6}
-              editable={!confirm.isPending}
-            />
-          </View>
-
-          {error ? (
-            <View className="rounded-xl bg-danger-100 p-3">
-              <Text className="text-sm text-danger-700">{error}</Text>
-            </View>
-          ) : null}
-
-          <Pressable
-            onPress={() => {
-              setError(null);
-              confirm.mutate();
-            }}
-            disabled={confirm.isPending || code.length !== 6}
-            className="mt-2 h-12 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-          >
-            {confirm.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Confirm and enable</Text>}
-          </Pressable>
-        </KeyboardAwareScrollView>
-      </AppScreen>
-    );
+  function handleFinishRecoveryAcknowledgement() {
+    setRecoveryCodes(null);
+    setAcknowledged(false);
+    setCopied(false);
+    showToast('Two-factor authentication is on.', 'success');
+    router.back();
   }
 
   return (
-    <SafeAreaView className="flex-1 gap-4 bg-canvas px-6 py-6" edges={["bottom"]}>
-      <View className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-        <Text className="text-sm text-slate-600">
-          Two-factor authentication adds a one-time code from an authenticator app to your sign-in, on top of your password.
-        </Text>
-      </View>
-      {error ? (
-        <View className="rounded-xl bg-danger-100 p-3">
-          <Text className="text-sm text-danger-700">{error}</Text>
+    <View className="flex-1 bg-background">
+      <DetailAppBar title="Two-factor authentication" onBack={() => router.back()} />
+
+      {profile.isPending ? (
+        <View className="flex-1 items-center justify-center">
+          <ActivityIndicator color={COLORS.accent[600]} />
         </View>
-      ) : null}
-      <Pressable
-        onPress={() => {
-          setError(null);
-          start.mutate();
-        }}
-        disabled={start.isPending}
-        className="h-12 flex-row items-center justify-center rounded-xl bg-brand-700 active:bg-brand-800 disabled:opacity-60"
-      >
-        {start.isPending ? <ActivityIndicator color="#fff" /> : <Text className="text-base font-bold text-white">Set up two-factor authentication</Text>}
-      </Pressable>
-    </SafeAreaView>
+      ) : profile.isError ? (
+        <View className="flex-1 items-center justify-center px-8">
+          <AppText variant="body" className="text-center text-danger-700">
+            {profile.error.message}
+          </AppText>
+          <Button label="Try again" onPress={() => profile.refetch()} variant="secondary" fullWidth={false} className="mt-4" />
+        </View>
+      ) : recoveryCodes ? (
+        <ScrollView contentContainerStyle={{ padding: 20 }}>
+          <View className="items-center pb-4">
+            <View className="h-16 w-16 items-center justify-center rounded-full bg-success-100 dark:bg-success-500/[0.12]">
+              <Feather name="shield" size={30} color={COLORS.success[600]} />
+            </View>
+            <AppText variant="heading-lg" className="mt-3 text-center">
+              Save your recovery codes
+            </AppText>
+            <AppText variant="body" className="mt-1 text-center text-text-secondary">
+              Each code can be used once to sign in if you lose access to your authenticator app. They won&apos;t be shown
+              again.
+            </AppText>
+          </View>
+
+          <View className="rounded-md border border-border bg-surface-sunken p-4">
+            {recoveryCodes.map((code) => (
+              <AppText key={code} variant="body-emphasis" numeric className="py-1 text-center">
+                {code}
+              </AppText>
+            ))}
+          </View>
+
+          <Pressable onPress={handleCopyAllRecoveryCodes} className="mt-4 flex-row items-center justify-center">
+            <Feather name="copy" size={16} color={COLORS.accent[600]} />
+            <AppText variant="label" className="ml-2 text-accent-600 dark:text-accent-500">
+              Copy all codes
+            </AppText>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setAcknowledged((value) => !value)}
+            className="mt-6 flex-row items-start"
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: acknowledged }}
+          >
+            <View
+              className={`mt-0.5 h-5 w-5 items-center justify-center rounded-xs border-[1.5px] ${
+                acknowledged ? 'border-accent-600 bg-accent-600 dark:border-accent-500 dark:bg-accent-500' : 'border-border-strong'
+              }`}
+            >
+              {acknowledged ? <Feather name="check" size={13} color={COLORS.light.textOnAccent} /> : null}
+            </View>
+            <AppText variant="body" className="ml-3 flex-1">
+              I&apos;ve saved these recovery codes in a safe place.
+            </AppText>
+          </Pressable>
+
+          <Button
+            label="Done"
+            onPress={handleFinishRecoveryAcknowledgement}
+            disabled={!acknowledged}
+            className="mt-6"
+          />
+        </ScrollView>
+      ) : setupInfo ? (
+        <ScrollView contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
+          <AppText variant="heading" className="mb-1">
+            Set up your authenticator
+          </AppText>
+          <AppText variant="body" className="mb-5 text-text-secondary">
+            Enter this key manually in your authenticator app (Google Authenticator, Authy, etc.), or open the app
+            directly.
+          </AppText>
+
+          <View className="rounded-md border border-border bg-surface-sunken p-4">
+            <AppText variant="caption" className="mb-1">
+              Manual setup key
+            </AppText>
+            <AppText variant="body-emphasis" numeric className="tracking-widest">
+              {setupInfo.secret}
+            </AppText>
+          </View>
+          <Pressable onPress={handleCopySecret} className="mb-5 mt-2 flex-row items-center">
+            <Feather name={copied ? 'check' : 'copy'} size={15} color={COLORS.accent[600]} />
+            <AppText variant="label" className="ml-2 text-accent-600 dark:text-accent-500">
+              {copied ? 'Copied' : 'Copy key'}
+            </AppText>
+          </Pressable>
+
+          <Button
+            label="Open in authenticator app"
+            onPress={handleOpenAuthenticator}
+            variant="secondary"
+            leadingIcon="external-link"
+            className="mb-6"
+          />
+
+          <Controller
+            control={control}
+            name="code"
+            render={({ field }) => (
+              <InputField
+                label="6-digit code"
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                keyboardType="number-pad"
+                maxLength={6}
+                error={errors.code?.message}
+                containerClassName="mb-6"
+              />
+            )}
+          />
+
+          <Button label="Confirm" onPress={onSubmitCode} loading={confirmSetup.isPending} className="mb-3" />
+          <Button label="Cancel" onPress={handleCancelSetup} variant="secondary" />
+        </ScrollView>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 20 }}>
+          {profile.data.twoFactorRequired && !profile.data.twoFactorEnabled ? (
+            <Banner
+              message="Your account requires two-factor authentication. Please complete setup below."
+              tone="warning"
+              className="mb-4"
+            />
+          ) : null}
+
+          <InsetGroup>
+            <ListRow
+              title="Two-factor authentication"
+              subtitle={profile.data.twoFactorEnabled ? 'Enabled' : 'Adds an extra step when signing in'}
+              trailing={
+                <Switch
+                  value={profile.data.twoFactorEnabled}
+                  disabled={profile.data.twoFactorEnabled || startSetup.isPending}
+                  onValueChange={(value) => {
+                    if (value) handleStartSetup();
+                  }}
+                  trackColor={{ true: COLORS.accent[600], false: COLORS.light.borderStrong }}
+                />
+              }
+            />
+          </InsetGroup>
+
+          {profile.data.twoFactorEnabled ? (
+            <AppText variant="caption" className="mt-3 text-text-secondary">
+              Two-factor authentication is on for your account. Contact support if you need to turn it off.
+            </AppText>
+          ) : null}
+
+          {startSetup.isPending ? (
+            <View className="mt-6 items-center">
+              <ActivityIndicator color={COLORS.accent[600]} />
+            </View>
+          ) : null}
+        </ScrollView>
+      )}
+    </View>
   );
 }

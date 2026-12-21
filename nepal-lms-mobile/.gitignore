@@ -30,15 +30,20 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files — everyone's dev machine LAN IP differs, see .env.example
+# local env files
 .env
 .env*.local
 
 # typescript
 *.tsbuildinfo
 
-example
-
 # generated native folders
 /ios
 /android
+
+# Build output and local settings (added 2026-12-21)
+coverage/
+*.apk
+*.aab
+*.ipa
+.claude/settings.local.json

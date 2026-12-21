@@ -1,1 +1,1 @@
-export { default } from "@/components/account/edit-profile-screen";
+export { EditProfileScreen as default } from '@/components/account/edit-profile-screen';

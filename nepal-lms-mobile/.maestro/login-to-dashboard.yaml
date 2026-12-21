@@ -1,0 +1,23 @@
+# Maestro E2E smoke flow — TECH-STACK.md's testing strategy (a small,
+# curated set of critical-path flows, not full screen coverage). Requires a
+# running dev build pointed at a real/staging API and a seeded test
+# student account — fill in the placeholders below before running:
+#   maestro test .maestro/login-to-dashboard.yaml
+#
+# This is a skeleton, not a verified-passing flow yet: the next phase
+# should update the testID/text selectors below once the real Dashboard
+# screen (with actual course cards) replaces the current placeholder.
+appId: com.aimerszone.mobile
+---
+- launchApp
+- assertVisible: 'Welcome back'
+- tapOn:
+    text: 'Email or mobile'
+- inputText: 'REPLACE_WITH_TEST_STUDENT_IDENTIFIER'
+- tapOn:
+    text: 'Password'
+- inputText: 'REPLACE_WITH_TEST_STUDENT_PASSWORD'
+- tapOn: 'Sign in'
+- assertVisible:
+    text: 'Hi,'
+    timeout: 10000

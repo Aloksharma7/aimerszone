@@ -1,126 +1,131 @@
-import { zodResolver } from "@hookform/resolvers/zod";
-import { StatusBar } from "expo-status-bar";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import { useForm } from "react-hook-form";
-import { Pressable, Text, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import Animated, { FadeInUp } from "react-native-reanimated";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { z } from "zod";
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Link } from 'expo-router';
+import { useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
+import { z } from 'zod';
 
-import { AuthButton } from "@/components/auth-button";
-import { AuthHero } from "@/components/auth-hero";
-import { FormField } from "@/components/form-field";
-import { isNormalizedApiError } from "@/lib/api/contracts";
-import { loginWithPassword } from "@/lib/auth/api";
-import { preferredPortalHome } from "@/lib/auth/roles";
-import { useSessionStore } from "@/lib/auth/session-store";
+import { AuthHero } from '@/components/account/auth-hero';
+import { Button } from '@/components/ui/button';
+import { InputField } from '@/components/ui/input';
+import { AppText } from '@/components/ui/text';
+import type { NormalizedApiError } from '@/lib/api/contracts';
+import { loginWithPassword } from '@/lib/auth/api';
+import { useSessionStore } from '@/lib/auth/session-store';
 
 const schema = z.object({
-  identifier: z.string().min(3, "Enter your email or mobile number."),
-  password: z.string().min(1, "Enter your password."),
+  identifier: z.string().min(1, 'Enter your email or mobile number'),
+  password: z.string().min(1, 'Enter your password'),
 });
 
 type FormValues = z.infer<typeof schema>;
 
-/**
- * Wired to the real API client already — see docs/ROADMAP.md Phase 1. It
- * will fail with a 404 until the backend's mobile token-login endpoint
- * exists, since Sanctum's current cookie-session guard cannot authenticate
- * a native app. That is expected, not a bug in this screen.
- */
 export default function LoginScreen() {
-  const router = useRouter();
-  const signIn = useSessionStore((state) => state.signIn);
-  const [serverError, setServerError] = useState<string | null>(null);
+  const applySignIn = useSessionStore((state) => state.applySignIn);
+  const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const {
     control,
     handleSubmit,
     formState: { errors },
-  } = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { identifier: "", password: "" } });
+  } = useForm<FormValues>({
+    resolver: zodResolver(schema),
+    defaultValues: { identifier: '', password: '' },
+  });
 
-  async function onSubmit(values: FormValues) {
-    setServerError(null);
+  const onSubmit = handleSubmit(async (values) => {
+    setFormError(null);
     setSubmitting(true);
     try {
-      const result = await loginWithPassword(values.identifier, values.password);
-      if (result.status === "requires_unsupported_action") {
-        setServerError(result.message);
+      const response = await loginWithPassword(values.identifier, values.password);
+      const { token, ...sessionInfo } = response.data;
+      if (!token) {
+        // token:null branch — the account requires 2FA the mobile app
+        // cannot complete (API-CONTRACT.md's documented, unchanged
+        // limitation). `message` is always populated on this branch.
+        setFormError(sessionInfo.message ?? 'This account requires additional verification the app cannot complete yet.');
         return;
       }
-      await signIn(result.token, result.user);
-      router.replace(preferredPortalHome(result.user));
+      await applySignIn(token, sessionInfo);
+      // (auth)/_layout.tsx's redirect effect takes over from here — it
+      // reacts to the store's new status (authenticated or requires-action).
     } catch (error) {
-      setServerError(isNormalizedApiError(error) ? error.message : "Something went wrong. Try again.");
+      setFormError((error as NormalizedApiError).message);
     } finally {
       setSubmitting(false);
     }
-  }
+  });
 
   return (
-    <SafeAreaView className="flex-1 bg-canvas" edges={["bottom"]}>
-      <StatusBar style="light" />
-      <AuthHero title="Aimers Zone" subtitle="Sign in to continue learning." />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-background">
+      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
+        <View className="px-5 py-10">
+          <AuthHero title="Welcome back" subtitle="Sign in to continue your courses." />
 
-      <KeyboardAwareScrollView
-        className="flex-1"
-        contentContainerClassName="flex-grow items-center px-6 pb-10"
-        bottomOffset={24}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View className="w-full md:max-w-[440px]">
-          <Animated.View entering={FadeInUp.duration(380).delay(80)} className="-mt-4 gap-7 rounded-3xl bg-white p-6 shadow-xl shadow-brand-950/10">
-            <Text className="text-xl font-bold text-slate-950">Welcome back</Text>
-
-            <View className="gap-4">
-              <FormField
-                control={control}
-                name="identifier"
+          <Controller
+            control={control}
+            name="identifier"
+            render={({ field }) => (
+              <InputField
                 label="Email or mobile"
-                leadingIcon="user"
-                error={errors.identifier?.message}
                 autoCapitalize="none"
                 autoComplete="username"
-                keyboardType="email-address"
-                editable={!submitting}
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.identifier?.message}
+                containerClassName="mb-4"
               />
+            )}
+          />
+          <Controller
+            control={control}
+            name="password"
+            render={({ field }) => (
+              <InputField
+                label="Password"
+                secureTextEntry
+                autoComplete="current-password"
+                value={field.value}
+                onChangeText={field.onChange}
+                onBlur={field.onBlur}
+                error={errors.password?.message}
+                containerClassName="mb-2"
+              />
+            )}
+          />
 
-              <View>
-                <FormField
-                  control={control}
-                  name="password"
-                  label="Password"
-                  leadingIcon="lock"
-                  error={errors.password?.message}
-                  secureTextEntry
-                  autoComplete="password"
-                  editable={!submitting}
-                />
-                <Pressable onPress={() => router.push("/(auth)/forgot-password")} hitSlop={8} className="mt-2 self-end">
-                  <Text className="text-sm font-semibold text-brand-700">Forgot password?</Text>
-                </Pressable>
-              </View>
+          <Link href="/(auth)/forgot-password" asChild>
+            <Pressable className="mb-6 self-end">
+              <AppText variant="label" className="text-accent-600">
+                Forgot password?
+              </AppText>
+            </Pressable>
+          </Link>
 
-              {serverError ? (
-                <Animated.View entering={FadeInUp.duration(220)} className="flex-row items-center gap-2 rounded-xl bg-danger-100 p-3">
-                  <Text className="flex-1 text-sm text-danger-700">{serverError}</Text>
-                </Animated.View>
-              ) : null}
+          {formError ? (
+            <AppText variant="caption" className="mb-4 text-danger-700 dark:text-danger-500">
+              {formError}
+            </AppText>
+          ) : null}
 
-              <AuthButton label="Sign in" loadingLabel="Signing in…" loading={submitting} onPress={handleSubmit(onSubmit)} />
-            </View>
-          </Animated.View>
+          <Button label="Sign in" onPress={onSubmit} loading={submitting} />
 
-          <Pressable onPress={() => router.push("/(auth)/register")} hitSlop={8} className="mt-6 h-11 items-center justify-center">
-            <Text className="text-sm font-semibold text-slate-600">
-              New student? <Text className="font-bold text-brand-700">Create an account</Text>
-            </Text>
-          </Pressable>
+          <View className="mt-6 flex-row justify-center">
+            <AppText variant="body" className="text-text-secondary">
+              New here?{' '}
+            </AppText>
+            <Link href="/(auth)/register" asChild>
+              <Pressable>
+                <AppText variant="body-emphasis" className="text-accent-600">
+                  Create an account
+                </AppText>
+              </Pressable>
+            </Link>
+          </View>
         </View>
-      </KeyboardAwareScrollView>
-    </SafeAreaView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

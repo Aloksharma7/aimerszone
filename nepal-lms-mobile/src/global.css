@@ -2,12 +2,70 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Semantic neutral/text tokens — DESIGN-SYSTEM.md §2.3.
+ * These are the ONLY tokens that swap value between light/dark automatically
+ * (via `prefers-color-scheme`). Accent/crimson/status scales are fixed color
+ * ramps (see tailwind.config.js) — components pick the right step for the
+ * current scheme explicitly where the design doc calls for an asymmetry
+ * (e.g. the primary-button dark-mode fill, §2.3's "Dark-mode accent note").
+ *
+ * Values are space-separated RGB triplets so tailwind.config.js can wrap
+ * them in `rgb(var(--x) / <alpha-value>)` and still support opacity
+ * modifiers (`bg-surface/50`, etc).
+ */
 :root {
-  --font-display:
-    Spline Sans, Inter, ui-sans-serif, system-ui, sans-serif, Apple Color Emoji, Segoe UI Emoji,
-    Segoe UI Symbol, Noto Color Emoji;
-  --font-mono:
-    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
-  --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
-  --font-serif: Georgia, 'Times New Roman', serif;
+  --color-background: 247 248 250; /* #F7F8FA */
+  --color-surface: 255 255 255; /* #FFFFFF */
+  --color-surface-elevated: 255 255 255; /* #FFFFFF */
+  --color-surface-sunken: 232 235 239; /* #E8EBEF — darkened from #EFF1F4 so input fields read as clearly recessed against `background`, not just against a white card (2026-09 dark/light hierarchy pass) */
+  --color-border: 231 234 238; /* #E7EAEE */
+  --color-border-strong: 213 218 225; /* #D5DAE1 */
+  --color-text-primary: 16 21 27; /* #10151B */
+  --color-text-secondary: 87 96 107; /* #57606B */
+  --color-text-muted: 138 148 160; /* #8A94A0 */
+  --color-text-on-accent: 255 255 255; /* #FFFFFF */
+  --color-text-inverse: 255 255 255; /* #FFFFFF */
+}
+
+/*
+ * Dark-mode revision (2026-09 hierarchy/eye-comfort pass): the previous
+ * scale packed background/surface/surface-elevated within ~15 RGB units of
+ * each other (≈3-4% perceived-lightness steps), which is below the
+ * threshold most people can reliably distinguish on a phone screen in a
+ * dark room — the exact "whole app is one flat dark mass" complaint. Steps
+ * are widened to ~4-5% perceived-lightness jumps each (still gentle, not a
+ * true-black/light-gray Material dp8 jump), following Material Design 3's
+ * documented dark-theme practice of lightening surfaces at each elevation
+ * tier rather than using shadow (shadow doesn't read against near-black),
+ * and `surface` is set to the same value as GitHub's proven dark
+ * "canvas-subtle" (#161B22) as a real-world reference point for "one clear
+ * step up from a near-black base." `surface-sunken` (input fields) is
+ * flipped to sit *darker* than `background` instead of slightly lighter —
+ * true "sunken/recessed" wells are darker than their surroundings (see
+ * GitHub's own "canvas-inset"), and it's now always paired with a visible
+ * resting border (see input.tsx) rather than relying on fill alone.
+ * `text-primary` is softened from near-pure-white (#F3F5F8, ~17.7:1
+ * contrast against this background) to a warm off-white (#E4E7EC,
+ * ~15.6:1) — still far above the 7:1 AAA floor, but closer to the ~87%-
+ * white-on-black "high-emphasis text" figure Material's dark-theme spec
+ * recommends specifically to avoid the halation/eye-strain effect of
+ * stark white on near-black (the same reasoning GitHub Dark's default body
+ * text, #C9D1D9, and most professional dark themes apply — none of them
+ * ship pure #FFFFFF body text on a near-black background).
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background: 11 14 19; /* #0B0E13 */
+    --color-surface: 22 27 34; /* #161B22 */
+    --color-surface-elevated: 31 37 48; /* #1F2530 */
+    --color-surface-sunken: 9 12 17; /* #090C11 */
+    --color-border: 35 42 52; /* #232A34 */
+    --color-border-strong: 58 68 82; /* #3A4452 */
+    --color-text-primary: 228 231 236; /* #E4E7EC */
+    --color-text-secondary: 166 175 188; /* #A6AFBC */
+    --color-text-muted: 110 120 133; /* #6E7885 */
+    --color-text-on-accent: 4 20 31; /* #04141F — dark label on accent-500, see theme note */
+    --color-text-inverse: 11 14 19; /* #0B0E13 */
+  }
 }
